@@ -108,10 +108,13 @@ function render() {
 function renderHeader() {
   const ws = weekStart(cursor), we = addDays(ws, 6)
   const opt = (o: Intl.DateTimeFormatOptions, d = cursor) => d.toLocaleDateString([], o)
-  $('#title').textContent =
-    view === 'day' ? opt({ weekday: 'long', day: 'numeric', month: 'long' }) :
-    view === 'week' ? `${opt({ day: 'numeric', month: 'short' }, ws)} to ${opt({ day: 'numeric', month: 'short', year: 'numeric' }, we)}` :
-    view === 'month' ? opt({ month: 'long', year: 'numeric' }) : String(cursor.getFullYear())
+  const [num, top, sub] =
+    view === 'day' ? [String(cursor.getDate()), opt({ weekday: 'long' }), opt({ month: 'long', year: 'numeric' })] :
+    view === 'week' ? [`${ws.getDate()}–${we.getDate()}`, iso(ws) === iso(weekStart(new Date())) ? 'This week' : 'Week of', opt({ month: 'long', year: 'numeric' }, we)] :
+    view === 'month' ? [opt({ month: 'short' }), opt({ month: 'long' }), String(cursor.getFullYear())] :
+    [String(cursor.getFullYear()), 'The year', `${data.blocks.filter(b => b.date.startsWith(`${cursor.getFullYear()}-`)).length} things planned`]
+  $('#title').innerHTML = `<span class="num">${num}</span><span class="sub"><b>${top}</b>${sub}</span>`
+  $('.views').style.setProperty('--i', String(['day', 'week', 'month', 'year'].indexOf(view)))
   document.querySelectorAll<HTMLElement>('[data-view]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === view)))
   $('#pool-toggle').textContent = `Tasks (${data.tasks.filter(t => !t.done).length})`
 }
@@ -145,8 +148,9 @@ function column(date: string, bs: Block[], isToday: boolean) {
   return `<div class="col" data-date="${date}">
     ${bs.map(b => {
       const p = pos.get(b.id)!
-      const cls = ['block', b.approx && 'approx', b.tbd && 'tbd', b.done && 'done', b.skipped && 'skipped', b.end - b.start < 45 && 'short', b.end - b.start < 20 && 'tiny'].filter(Boolean).join(' ')
-      return `<div class="${cls}" data-id="${b.id}" style="--c:${cat(b.cat).color};top:${px(b.start - base)}px;height:max(16px, ${px(b.end - b.start)}px);left:${p.lane / p.of * 100}%;width:${100 / p.of}%">
+      const cls = ['block', b.approx && 'approx', b.tbd && 'tbd', b.done && 'done', b.skipped && 'skipped', b.end - b.start < 45 && 'short', b.end - b.start < 20 && 'tiny', isToday && !b.skipped && b.start <= n && n < b.end && 'live'].filter(Boolean).join(' ')
+      const prog = Math.round((n - b.start) / (b.end - b.start) * 100)
+      return `<div class="${cls}" data-id="${b.id}" style="--c:${cat(b.cat).color};--p:${prog}%;top:${px(b.start - base)}px;height:max(16px, ${px(b.end - b.start)}px);left:${p.lane / p.of * 100}%;width:${100 / p.of}%">
         ${b.todo ? `<input type="checkbox" class="tick" ${b.done ? 'checked' : ''} aria-label="Done">` : ''}
         <div class="b-body">
           <strong>${esc(b.title) || 'Open time'}</strong>
@@ -223,6 +227,7 @@ function renderNowBar() {
     <p class="now-text">${cur ? `<i class="dot" style="--c:${cat(cur.cat).color}"></i>` : ''}<span>${
       cur ? `Now ${name(cur)}, until ${cur.approx ? '~' : ''}${clock(cur.end)}` :
       next ? `Free until ${clock(next.start)}, then ${name(next)}` : 'Nothing else planned today'}</span></p>
+    ${cur ? `<i class="progress" style="--c:${cat(cur.cat).color};--p:${(nowMin() - cur.start) / (cur.end - cur.start) * 100}%"></i>` : ''}
     <div class="actions">
       <div class="late" role="group" aria-label="Running late">
         <span>Running late</span>${[5, 10, 15, 30].map(m => `<button data-late="${m}" ${cur ? '' : 'disabled'}>+${m}</button>`).join('')}

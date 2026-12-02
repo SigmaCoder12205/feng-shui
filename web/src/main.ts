@@ -1,5 +1,6 @@
-import '@fontsource-variable/fraunces/full.css'
-import '@fontsource-variable/schibsted-grotesk'
+import '@fontsource-variable/plus-jakarta-sans'
+import '@fontsource-variable/jetbrains-mono'
+import { animate } from 'motion'
 import './style.css'
 import tokens from '../../shared/tokens.json'
 import { delay, MIN_LENGTH, type Answer, type Mode } from './shift.ts'
@@ -35,6 +36,38 @@ const fromHhmm = (s: string) => { const [h, m] = s.split(':').map(Number); retur
 const snap = (m: number, to = SNAP) => Math.round(m / to) * to
 const dur = (m: number) => m < 60 ? `${m} min` : `${+(m / 60).toFixed(1)} hr`
 const px = (m: number) => m / 60 * HOUR
+const weekNo = (d: Date) => { // ISO 8601: the week containing Thursday decides the year
+  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()))
+  t.setUTCDate(t.getUTCDate() + 4 - (t.getUTCDay() || 7))
+  return Math.ceil(((t.getTime() - Date.UTC(t.getUTCFullYear(), 0, 1)) / 864e5 + 1) / 7)
+}
+
+// ---------- motion ----------
+const calm = matchMedia('(prefers-reduced-motion: reduce)')
+const spring = { type: 'spring', stiffness: 520, damping: 42, mass: 0.9 } as const
+// New view content arrives from the direction you moved; a plain view switch just settles in.
+function enter(dir: number) {
+  const els = [...$('#main').children] as HTMLElement[]
+  if (calm.matches) return void animate(els, { opacity: [0, 1] }, { duration: 0.12 })
+  animate(els, { opacity: [0, 1], x: [dir * 28, 0], y: [dir ? 0 : 6, 0] }, spring)
+}
+function openDialog(d: HTMLDialogElement) {
+  d.returnValue = ''
+  d.showModal()
+  if (!calm.matches) animate(d, { opacity: [0, 1], scale: [0.96, 1], y: [8, 0] }, { type: 'spring', stiffness: 600, damping: 38 })
+}
+function closeDialog(d: HTMLDialogElement, value: string) {
+  if (calm.matches) return d.close(value)
+  animate(d, { opacity: 0, scale: 0.98 }, { duration: 0.12, ease: [0.4, 0, 1, 1] }).then(() => { d.close(value); d.style.cssText = '' })
+}
+// Dialog forms and Escape close through the animation instead of snapping shut.
+for (const d of document.querySelectorAll('dialog')) {
+  d.querySelector('form')!.addEventListener('submit', e => {
+    e.preventDefault()
+    closeDialog(d, ((e as SubmitEvent).submitter as HTMLButtonElement | null)?.value ?? '')
+  })
+  d.addEventListener('cancel', e => { e.preventDefault(); closeDialog(d, '') })
+}
 
 // ---------- data ----------
 function seed(): Data {
@@ -109,10 +142,10 @@ function renderHeader() {
   const ws = weekStart(cursor), we = addDays(ws, 6)
   const opt = (o: Intl.DateTimeFormatOptions, d = cursor) => d.toLocaleDateString([], o)
   const [num, top, sub] =
-    view === 'day' ? [String(cursor.getDate()), opt({ weekday: 'long' }), opt({ month: 'long', year: 'numeric' })] :
-    view === 'week' ? [`${ws.getDate()}–${we.getDate()}`, iso(ws) === iso(weekStart(new Date())) ? 'This week' : 'Week of', opt({ month: 'long', year: 'numeric' }, we)] :
-    view === 'month' ? [opt({ month: 'short' }), opt({ month: 'long' }), String(cursor.getFullYear())] :
-    [String(cursor.getFullYear()), 'The year', `${data.blocks.filter(b => b.date.startsWith(`${cursor.getFullYear()}-`)).length} things planned`]
+    view === 'day' ? [String(cursor.getDate()).padStart(2, '0'), opt({ weekday: 'long' }), opt({ month: 'long', year: 'numeric' })] :
+    view === 'week' ? [`W${weekNo(ws)}`, iso(ws) === iso(weekStart(new Date())) ? 'This week' : `Week of ${opt({ day: 'numeric', month: 'short' }, ws)}`, opt({ month: 'long', year: 'numeric' }, we)] :
+    view === 'month' ? [String(cursor.getMonth() + 1).padStart(2, '0'), opt({ month: 'long' }), String(cursor.getFullYear())] :
+    [String(cursor.getFullYear()).slice(2), String(cursor.getFullYear()), `${data.blocks.filter(b => b.date.startsWith(`${cursor.getFullYear()}-`)).length} planned`]
   $('#title').innerHTML = `<span class="num">${num}</span><span class="sub"><b>${top}</b>${sub}</span>`
   $('.views').style.setProperty('--i', String(['day', 'week', 'month', 'year'].indexOf(view)))
   document.querySelectorAll<HTMLElement>('[data-view]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === view)))
@@ -193,7 +226,7 @@ function month() {
     return `<button class="cell${d.getMonth() !== first.getMonth() ? ' out' : ''}${k === today ? ' is-today' : ''}" data-goto="${k}">
       <b>${d.getDate()}</b>
       ${bs.slice(0, 3).map(b => `<span class="chip" style="--c:${cat(b.cat).color}">${esc(b.title) || 'Open time'}</span>`).join('')}
-      ${bs.length > 3 ? `<span class="more">${bs.length - 3} more</span>` : ''}
+      ${bs.length > 3 ? `<span class="more">+${bs.length - 3}</span>` : ''}
     </button>`
   })
   return `<div class="month"><div class="dow">${dow.join('')}</div><div class="cells">${cells.join('')}</div></div>`
@@ -276,8 +309,7 @@ async function runDelay(id: string, minutes: number) {
 function ask(b: Block, cause: Block): Promise<Answer> {
   const dlg = $<HTMLDialogElement>('#ask')
   $('#ask-text').innerHTML = `${esc(cause.title) || 'This'} now runs into <b>${esc(b.title) || 'open time'}</b> at ${clock(b.start)}. What should happen to it?`
-  dlg.returnValue = ''
-  dlg.showModal()
+  openDialog(dlg)
   return new Promise(res => dlg.addEventListener('close', () => res((dlg.returnValue || 'leave') as Answer), { once: true }))
 }
 
@@ -313,8 +345,7 @@ function openEditor(b: Block) {
   field('date').value = b.date
   field('mode').value = b.mode
   for (const k of ['approx', 'tbd', 'todo', 'skipped'] as const) field(k).checked = b[k]
-  editor.returnValue = ''
-  editor.showModal()
+  openDialog(editor)
 }
 
 editor.addEventListener('close', () => {
@@ -358,7 +389,7 @@ function openSettings() {
   sField('dayStart').innerHTML = hours(s.dayStart, 0, 12)
   sField('dayEnd').innerHTML = hours(s.dayEnd, 13, 24)
   renderCats()
-  settings.showModal()
+  openDialog(settings)
 }
 
 stForm.addEventListener('input', e => {
@@ -391,7 +422,7 @@ stForm.addEventListener('click', e => {
 // ---------- events ----------
 document.addEventListener('click', e => {
   const t = e.target as HTMLElement
-  const go = (fn: () => void) => { fn(); render(); focusNow() }
+  const go = (fn: () => void, dir = 0) => { fn(); render(); focusNow(); enter(dir) }
   const el = t.closest<HTMLElement>('[data-view],[data-nav],[data-goto],[data-month],[data-late],[data-act],#settings-open,#pool-toggle')
   if (el?.dataset.view) return go(() => { view = el.dataset.view as View })
   if (el?.dataset.nav) return go(() => {
@@ -400,7 +431,7 @@ document.addEventListener('click', e => {
     cursor = n === 0 ? new Date() :
       view === 'day' ? addDays(d, n) : view === 'week' ? addDays(d, 7 * n) :
       view === 'month' ? new Date(d.getFullYear(), d.getMonth() + n, 1) : new Date(d.getFullYear() + n, d.getMonth(), 1)
-  })
+  }, +el.dataset.nav)
   if (el?.dataset.goto) return go(() => { cursor = parse(el.dataset.goto!); view = 'day' })
   if (el?.dataset.month) return go(() => { cursor = new Date(cursor.getFullYear(), +el.dataset.month!, 1); view = 'month' })
   if (el?.dataset.late) { const { cur } = live(); if (cur) runDelay(cur.id, +el.dataset.late); return }

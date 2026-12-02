@@ -1,0 +1,524 @@
+import '@fontsource-variable/fraunces/full.css'
+import '@fontsource-variable/schibsted-grotesk'
+import './style.css'
+import tokens from '../../shared/tokens.json'
+import { delay, MIN_LENGTH, type Answer, type Mode } from './shift.ts'
+
+interface Block {
+  id: string; date: string; start: number; end: number; mode: Mode
+  title: string; cat: string; approx: boolean; tbd: boolean; todo: boolean; done: boolean; skipped: boolean
+}
+interface Task { id: string; title: string; cat: string; dur: number; done: boolean }
+interface Cat { id: string; name: string; color: string }
+type Theme = keyof typeof tokens.themes
+interface Settings { dayStart: number; dayEnd: number; theme: Theme; accent: string }
+interface Data { blocks: Block[]; tasks: Task[]; cats: Cat[]; settings: Settings }
+type View = 'day' | 'week' | 'month' | 'year'
+
+const KEY = 'fengshui:v1'
+const HOUR = 72 // px per hour on the timeline
+const SNAP = 5 // minutes
+
+// ---------- helpers ----------
+const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector(s) as T
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
+const esc = (s: string) => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
+const iso = (d: Date) => d.toLocaleDateString('en-CA')
+const parse = (s: string) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d) }
+const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n)
+const weekStart = (d: Date) => addDays(d, -((d.getDay() + 6) % 7)) // Monday
+const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes() }
+const clock = (m: number) => new Date(2000, 0, 1, 0, m).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+const hourLabel = (h: number) => new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: 'numeric' })
+const hhmm = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
+const fromHhmm = (s: string) => { const [h, m] = s.split(':').map(Number); return h * 60 + m }
+const snap = (m: number, to = SNAP) => Math.round(m / to) * to
+const dur = (m: number) => m < 60 ? `${m} min` : `${+(m / 60).toFixed(1)} hr`
+const px = (m: number) => m / 60 * HOUR
+
+// ---------- data ----------
+function seed(): Data {
+  const date = iso(new Date())
+  const b = (title: string, cat: string, s: string, e: string, extra: Partial<Block> = {}): Block => ({
+    id: uid(), date, start: fromHhmm(s), end: fromHhmm(e), mode: 'shift', title, cat,
+    approx: false, tbd: false, todo: false, done: false, skipped: false, ...extra,
+  })
+  return {
+    cats: structuredClone(tokens.categories),
+    blocks: [
+      b('Wake up', 'routine', '07:00', '07:10'),
+      b('Get ready for work', 'routine', '07:10', '07:40', { approx: true }),
+      b('Get to work', 'travel', '07:51', '08:40'),
+      b('Work', 'work', '08:50', '15:15'),
+      b('Head home, or out with mates', 'social', '15:15', '16:30', { approx: true, tbd: true, mode: 'ask' }),
+    ],
+    tasks: [
+      { id: uid(), title: 'Pick up groceries', cat: 'routine', dur: 30, done: false },
+      { id: uid(), title: 'Gym', cat: 'health', dur: 60, done: false },
+    ],
+    settings: { dayStart: 6, dayEnd: 23, theme: 'fengshui', accent: '' },
+  }
+}
+
+function load(): Data {
+  try { const d = JSON.parse(localStorage.getItem(KEY) ?? ''); if (d?.blocks) return d } catch { /* first run */ }
+  return seed()
+}
+
+let data = load()
+const save = () => localStorage.setItem(KEY, JSON.stringify(data))
+const commit = () => { save(); render() }
+const find = (id: string) => data.blocks.find(b => b.id === id)!
+const cat = (id: string): Cat => {
+  const c = data.cats.find(c => c.id === id)
+  // colour lands in style attributes, so only accept plain hex
+  return c && /^#[0-9a-f]{6}$/i.test(c.color) ? c : { id, name: c?.name ?? '', color: '#8D95A8' }
+}
+const blocksOn = (date: string) => data.blocks.filter(b => b.date === date).sort((a, b) => a.start - b.start)
+
+// ---------- state ----------
+let view: View = 'day'
+let cursor = new Date()
+let range = { from: 6, to: 23 } // hours shown on the current timeline
+let armed: string | null = null // task picked up by tap, waiting to be placed
+
+// ---------- theme ----------
+function applyTheme() {
+  const t = tokens.themes[data.settings.theme] ?? tokens.themes.fengshui
+  const s = document.documentElement.style
+  for (const [k, v] of Object.entries(t)) s.setProperty(`--${k}`, v)
+  if (data.settings.accent) s.setProperty('--accent', data.settings.accent)
+  document.documentElement.dataset.theme = data.settings.theme
+  $('meta[name=theme-color]').setAttribute('content', t.bg)
+}
+
+// ---------- render ----------
+function render() {
+  const main = $('#main')
+  main.className = `view-${view}`
+  main.innerHTML =
+    view === 'day' ? timeline([cursor]) :
+    view === 'week' ? timeline(Array.from({ length: 7 }, (_, i) => addDays(weekStart(cursor), i))) :
+    view === 'month' ? month() : year()
+  renderHeader()
+  renderNowBar()
+  renderPool()
+}
+
+function renderHeader() {
+  const ws = weekStart(cursor), we = addDays(ws, 6)
+  const opt = (o: Intl.DateTimeFormatOptions, d = cursor) => d.toLocaleDateString([], o)
+  $('#title').textContent =
+    view === 'day' ? opt({ weekday: 'long', day: 'numeric', month: 'long' }) :
+    view === 'week' ? `${opt({ day: 'numeric', month: 'short' }, ws)} to ${opt({ day: 'numeric', month: 'short', year: 'numeric' }, we)}` :
+    view === 'month' ? opt({ month: 'long', year: 'numeric' }) : String(cursor.getFullYear())
+  document.querySelectorAll<HTMLElement>('[data-view]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === view)))
+  $('#pool-toggle').textContent = `Tasks (${data.tasks.filter(t => !t.done).length})`
+}
+
+function timeline(days: Date[]) {
+  const dates = days.map(iso)
+  const bs = data.blocks.filter(b => dates.includes(b.date))
+  const { dayStart, dayEnd } = data.settings
+  const from = Math.min(dayStart, ...bs.map(b => Math.floor(b.start / 60)))
+  const to = Math.min(24, Math.max(dayEnd, ...bs.map(b => Math.ceil(b.end / 60))))
+  range = { from, to }
+  const today = iso(new Date())
+  const heads = days.length > 1 ? `<div class="col-heads">${days.map(d => `
+    <button class="col-head${iso(d) === today ? ' is-today' : ''}" data-goto="${iso(d)}">
+      <span>${d.toLocaleDateString([], { weekday: 'short' })}</span><b>${d.getDate()}</b>
+    </button>`).join('')}</div>` : ''
+  return `${heads}
+  <div class="grid" style="--cols:${days.length};height:${px((to - from) * 60)}px">
+    <div class="gutter">${Array.from({ length: to - from }, (_, i) =>
+      `<span style="top:${px(i * 60)}px">${hourLabel(from + i)}</span>`).join('')}</div>
+    ${dates.map(d => column(d, bs.filter(b => b.date === d), d === today)).join('')}
+  </div>`
+}
+
+const PIN = '<svg class="pin" viewBox="0 0 16 16" aria-label="Pinned"><path fill="currentColor" d="M10 1l5 5-2 1-3 3 .5 3.5L9 15 6 12l-4 4-1-1 4-4-3-3 1.5-1.5L6 7l3-3z"/></svg>'
+
+function column(date: string, bs: Block[], isToday: boolean) {
+  const pos = lanes(bs)
+  const base = range.from * 60
+  const n = nowMin()
+  return `<div class="col" data-date="${date}">
+    ${bs.map(b => {
+      const p = pos.get(b.id)!
+      const cls = ['block', b.approx && 'approx', b.tbd && 'tbd', b.done && 'done', b.skipped && 'skipped', b.end - b.start < 45 && 'short', b.end - b.start < 20 && 'tiny'].filter(Boolean).join(' ')
+      return `<div class="${cls}" data-id="${b.id}" style="--c:${cat(b.cat).color};top:${px(b.start - base)}px;height:max(16px, ${px(b.end - b.start)}px);left:${p.lane / p.of * 100}%;width:${100 / p.of}%">
+        ${b.todo ? `<input type="checkbox" class="tick" ${b.done ? 'checked' : ''} aria-label="Done">` : ''}
+        <div class="b-body">
+          <strong>${esc(b.title) || 'Open time'}</strong>
+          <span class="b-time">${b.approx ? '~' : ''}${clock(b.start)} – ${b.approx ? '~' : ''}${clock(b.end)}${b.tbd ? ', not decided' : ''}</span>
+        </div>
+        ${b.mode === 'pinned' ? PIN : ''}
+        <i class="grip" aria-hidden="true"></i>
+      </div>`
+    }).join('')}
+    ${isToday && n >= base && n < range.to * 60 ? `<div class="now" style="top:${px(n - base)}px"><span>${clock(n)}</span></div>` : ''}
+  </div>`
+}
+
+// Overlapping blocks sit side by side in lanes.
+function lanes(bs: Block[]) {
+  const pos = new Map<string, { lane: number; of: number }>()
+  let group: Block[] = [], ends: number[] = [], groupEnd = -1
+  const flush = () => { for (const b of group) pos.get(b.id)!.of = ends.length; group = []; ends = [] }
+  for (const b of [...bs].sort((a, b) => a.start - b.start)) {
+    if (b.start >= groupEnd) flush()
+    let lane = ends.findIndex(e => e <= b.start)
+    if (lane < 0) lane = ends.push(0) - 1
+    ends[lane] = b.end
+    pos.set(b.id, { lane, of: 0 })
+    group.push(b)
+    groupEnd = Math.max(groupEnd, b.end)
+  }
+  flush()
+  return pos
+}
+
+function month() {
+  const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1)
+  const start = weekStart(first)
+  const today = iso(new Date())
+  const dow = Array.from({ length: 7 }, (_, i) => `<span>${addDays(start, i).toLocaleDateString([], { weekday: 'short' })}</span>`)
+  const cells = Array.from({ length: 42 }, (_, i) => {
+    const d = addDays(start, i), k = iso(d)
+    const bs = blocksOn(k).filter(b => !b.skipped)
+    return `<button class="cell${d.getMonth() !== first.getMonth() ? ' out' : ''}${k === today ? ' is-today' : ''}" data-goto="${k}">
+      <b>${d.getDate()}</b>
+      ${bs.slice(0, 3).map(b => `<span class="chip" style="--c:${cat(b.cat).color}">${esc(b.title) || 'Open time'}</span>`).join('')}
+      ${bs.length > 3 ? `<span class="more">${bs.length - 3} more</span>` : ''}
+    </button>`
+  })
+  return `<div class="month"><div class="dow">${dow.join('')}</div><div class="cells">${cells.join('')}</div></div>`
+}
+
+function year() {
+  const y = cursor.getFullYear(), today = iso(new Date())
+  const counts = new Map<string, number>()
+  for (const b of data.blocks) if (b.date.startsWith(`${y}-`) && !b.skipped) counts.set(b.date, (counts.get(b.date) ?? 0) + 1)
+  return `<div class="year">${Array.from({ length: 12 }, (_, m) => {
+    const first = new Date(y, m, 1), start = weekStart(first)
+    const days = Array.from({ length: 42 }, (_, i) => addDays(start, i)).map(d => {
+      if (d.getMonth() !== m) return '<span></span>'
+      const k = iso(d), n = counts.get(k) ?? 0
+      return `<button data-goto="${k}" class="${k === today ? 'is-today' : ''}" style="--n:${Math.min(n, 6) / 6}" aria-label="${d.toDateString()}, ${n} planned">${d.getDate()}</button>`
+    })
+    return `<section class="mini"><button class="mini-title" data-month="${m}">${first.toLocaleDateString([], { month: 'long' })}</button><div class="mini-grid">${days.join('')}</div></section>`
+  }).join('')}</div>`
+}
+
+function live() {
+  const n = nowMin()
+  const bs = blocksOn(iso(new Date())).filter(b => !b.skipped)
+  return { cur: bs.find(b => b.start <= n && n < b.end), next: bs.find(b => b.start > n) }
+}
+
+function renderNowBar() {
+  const { cur, next } = live()
+  const name = (b: Block) => `<b>${esc(b.title) || 'open time'}</b>`
+  $('#now-bar').innerHTML = `
+    <p class="now-text">${cur ? `<i class="dot" style="--c:${cat(cur.cat).color}"></i>` : ''}<span>${
+      cur ? `Now ${name(cur)}, until ${cur.approx ? '~' : ''}${clock(cur.end)}` :
+      next ? `Free until ${clock(next.start)}, then ${name(next)}` : 'Nothing else planned today'}</span></p>
+    <div class="actions">
+      <div class="late" role="group" aria-label="Running late">
+        <span>Running late</span>${[5, 10, 15, 30].map(m => `<button data-late="${m}" ${cur ? '' : 'disabled'}>+${m}</button>`).join('')}
+      </div>
+      <button data-act="next" ${next ? '' : 'disabled'}>Start next now</button>
+      <button data-act="skip" ${cur || next ? '' : 'disabled'}>Skip ${cur ? 'this' : 'next'}</button>
+    </div>`
+}
+
+function renderPool() {
+  $('#tasks').innerHTML = data.tasks.map(t => `
+    <li class="task${t.done ? ' done' : ''}${armed === t.id ? ' armed' : ''}" draggable="true" data-task="${t.id}" style="--c:${cat(t.cat).color}">
+      <input type="checkbox" ${t.done ? 'checked' : ''} aria-label="Done">
+      <span class="t-title">${esc(t.title)}</span><span class="t-dur">${dur(t.dur)}</span>
+      <button class="t-del" aria-label="Delete ${esc(t.title)}">×</button>
+    </li>`).join('') || '<li class="empty">Nothing waiting. Add a task above.</li>'
+}
+
+function catOptions(selected?: string) {
+  return data.cats.map(c => `<option value="${c.id}"${c.id === selected ? ' selected' : ''}>${esc(c.name)}</option>`).join('')
+}
+
+function focusNow() {
+  if (view !== 'day' && view !== 'week') return $('#main').scrollTo(0, 0)
+  const today = iso(new Date())
+  const inView = view === 'day' ? iso(cursor) === today : iso(weekStart(cursor)) === iso(weekStart(new Date()))
+  const m = inView ? nowMin() : data.settings.dayStart * 60
+  $('#main').scrollTop = Math.max(0, px(m - range.from * 60) - 120)
+}
+
+// ---------- actions ----------
+async function runDelay(id: string, minutes: number) {
+  const b = find(id)
+  const same = data.blocks.filter(x => x.date === b.date && !x.skipped)
+  const answers: Record<string, Answer> = {}
+  for (;;) {
+    const r = delay(same, id, minutes, answers)
+    if (!r.needs) {
+      for (const s of r.slots) Object.assign(find(s.id), { start: s.start, end: s.end })
+      return commit()
+    }
+    answers[r.needs] = await ask(find(r.needs), b)
+  }
+}
+
+function ask(b: Block, cause: Block): Promise<Answer> {
+  const dlg = $<HTMLDialogElement>('#ask')
+  $('#ask-text').innerHTML = `${esc(cause.title) || 'This'} now runs into <b>${esc(b.title) || 'open time'}</b> at ${clock(b.start)}. What should happen to it?`
+  dlg.returnValue = ''
+  dlg.showModal()
+  return new Promise(res => dlg.addEventListener('close', () => res((dlg.returnValue || 'leave') as Answer), { once: true }))
+}
+
+function placeTask(id: string, date: string, start: number) {
+  const t = data.tasks.find(x => x.id === id)
+  if (!t) return
+  data.blocks.push({ id: uid(), date, start, end: start + t.dur, mode: 'shift', title: t.title, cat: t.cat,
+    approx: false, tbd: false, todo: true, done: t.done, skipped: false })
+  data.tasks = data.tasks.filter(x => x !== t)
+  armed = null
+  document.body.classList.remove('pool-open')
+  commit()
+}
+
+const minuteAt = (col: HTMLElement, y: number) =>
+  Math.max(0, range.from * 60 + Math.floor((y - col.getBoundingClientRect().top) / HOUR * 60 / 15) * 15)
+
+// ---------- editor ----------
+const editor = $<HTMLDialogElement>('#editor')
+const edForm = editor.querySelector('form')!
+const field = (n: string) => edForm.elements.namedItem(n) as HTMLInputElement
+let editing: Block | null = null
+
+function openEditor(b: Block) {
+  editing = b
+  const isNew = !data.blocks.includes(b)
+  $('#ed-heading').textContent = isNew ? 'New block' : 'Edit block'
+  $('#ed-delete').hidden = isNew
+  field('cat').innerHTML = catOptions(b.cat)
+  field('title').value = b.title
+  field('start').value = hhmm(b.start)
+  field('end').value = hhmm(Math.min(b.end, 24 * 60 - 1))
+  field('date').value = b.date
+  field('mode').value = b.mode
+  for (const k of ['approx', 'tbd', 'todo', 'skipped'] as const) field(k).checked = b[k]
+  editor.returnValue = ''
+  editor.showModal()
+}
+
+editor.addEventListener('close', () => {
+  const b = editing
+  editing = null
+  if (!b) return
+  if (editor.returnValue === 'delete') { data.blocks = data.blocks.filter(x => x !== b); return commit() }
+  if (editor.returnValue !== 'save') return
+  const start = fromHhmm(field('start').value)
+  let end = fromHhmm(field('end').value)
+  if (end <= start) end = start + 15
+  Object.assign(b, {
+    title: field('title').value.trim(), start, end, date: field('date').value, cat: field('cat').value,
+    mode: field('mode').value as Mode, approx: field('approx').checked, tbd: field('tbd').checked,
+    todo: field('todo').checked, skipped: field('skipped').checked,
+  })
+  if (!data.blocks.includes(b)) data.blocks.push(b)
+  commit()
+})
+
+// ---------- settings ----------
+const settings = $<HTMLDialogElement>('#settings')
+const stForm = settings.querySelector('form')!
+const sField = (n: string) => stForm.elements.namedItem(n) as HTMLInputElement
+
+function renderCats() {
+  $('#cat-list').innerHTML = data.cats.map(c => `
+    <li data-cat="${c.id}">
+      <input type="color" value="${c.color}" aria-label="Colour for ${esc(c.name)}">
+      <input value="${esc(c.name)}" aria-label="Category name">
+      <button type="button" class="t-del" aria-label="Delete ${esc(c.name)}" ${data.cats.length < 2 ? 'disabled' : ''}>×</button>
+    </li>`).join('')
+}
+
+function openSettings() {
+  const s = data.settings
+  const hours = (sel: number, min: number, max: number) => Array.from({ length: max - min + 1 }, (_, i) => min + i)
+    .map(h => `<option value="${h}"${h === sel ? ' selected' : ''}>${hourLabel(h % 24)}</option>`).join('')
+  sField('theme').value = s.theme
+  sField('accent').value = s.accent || tokens.themes[s.theme].accent
+  sField('dayStart').innerHTML = hours(s.dayStart, 0, 12)
+  sField('dayEnd').innerHTML = hours(s.dayEnd, 13, 24)
+  renderCats()
+  settings.showModal()
+}
+
+stForm.addEventListener('input', e => {
+  const t = e.target as HTMLInputElement
+  const li = t.closest<HTMLElement>('[data-cat]')
+  if (li) {
+    const c = cat(li.dataset.cat!)
+    if (t.type === 'color') c.color = t.value; else c.name = t.value
+  } else if (t.name === 'theme') { data.settings.theme = t.value as Theme; data.settings.accent = ''; sField('accent').value = tokens.themes[data.settings.theme].accent }
+  else if (t.name === 'accent') data.settings.accent = t.value
+  else if (t.name === 'dayStart' || t.name === 'dayEnd') data.settings[t.name] = +t.value
+  applyTheme()
+  commit()
+})
+
+stForm.addEventListener('click', e => {
+  const t = e.target as HTMLElement
+  if (t.id === 'accent-reset') { data.settings.accent = ''; sField('accent').value = tokens.themes[data.settings.theme].accent }
+  else if (t.id === 'cat-add') data.cats.push({ id: uid(), name: 'New category', color: '#7AA6A1' })
+  else if (t.matches('[data-cat] .t-del')) {
+    const id = t.closest<HTMLElement>('[data-cat]')!.dataset.cat!
+    data.cats = data.cats.filter(c => c.id !== id)
+    for (const x of [...data.blocks, ...data.tasks]) if (x.cat === id) x.cat = data.cats[0].id
+  } else return
+  renderCats()
+  applyTheme()
+  commit()
+})
+
+// ---------- events ----------
+document.addEventListener('click', e => {
+  const t = e.target as HTMLElement
+  const go = (fn: () => void) => { fn(); render(); focusNow() }
+  const el = t.closest<HTMLElement>('[data-view],[data-nav],[data-goto],[data-month],[data-late],[data-act],#settings-open,#pool-toggle')
+  if (el?.dataset.view) return go(() => { view = el.dataset.view as View })
+  if (el?.dataset.nav) return go(() => {
+    const n = +el.dataset.nav!
+    const d = cursor
+    cursor = n === 0 ? new Date() :
+      view === 'day' ? addDays(d, n) : view === 'week' ? addDays(d, 7 * n) :
+      view === 'month' ? new Date(d.getFullYear(), d.getMonth() + n, 1) : new Date(d.getFullYear() + n, d.getMonth(), 1)
+  })
+  if (el?.dataset.goto) return go(() => { cursor = parse(el.dataset.goto!); view = 'day' })
+  if (el?.dataset.month) return go(() => { cursor = new Date(cursor.getFullYear(), +el.dataset.month!, 1); view = 'month' })
+  if (el?.dataset.late) { const { cur } = live(); if (cur) runDelay(cur.id, +el.dataset.late); return }
+  if (el?.dataset.act) {
+    const { cur, next } = live(), n = nowMin()
+    if (el.dataset.act === 'next' && next) {
+      if (cur) cur.end = n
+      next.end = n + next.end - next.start
+      next.start = n
+    }
+    if (el.dataset.act === 'skip') (cur ?? next)!.skipped = true
+    return commit()
+  }
+  if (el?.id === 'settings-open') return openSettings()
+  if (el?.id === 'pool-toggle') return document.body.classList.toggle('pool-open')
+
+  // pool
+  const li = t.closest<HTMLElement>('[data-task]')
+  if (li) {
+    const id = li.dataset.task!
+    if (t.matches('.t-del')) { data.tasks = data.tasks.filter(x => x.id !== id); return commit() }
+    if (t.matches('input')) return
+    armed = armed === id ? null : id
+    if (armed && matchMedia('(max-width: 760px)').matches) document.body.classList.remove('pool-open')
+    return render()
+  }
+
+  // empty timeline: place an armed task, or start a new block
+  const col = t.closest<HTMLElement>('.col')
+  if (col && !t.closest('.block')) {
+    const start = minuteAt(col, e.clientY)
+    if (armed) return placeTask(armed, col.dataset.date!, start)
+    openEditor({ id: uid(), date: col.dataset.date!, start, end: start + 30, mode: 'shift', title: '', cat: data.cats[0].id,
+      approx: false, tbd: false, todo: false, done: false, skipped: false })
+  }
+})
+
+document.addEventListener('change', e => {
+  const t = e.target as HTMLInputElement
+  const block = t.closest<HTMLElement>('.block')
+  if (block && t.matches('.tick')) { find(block.dataset.id!).done = t.checked; return commit() }
+  const li = t.closest<HTMLElement>('[data-task]')
+  if (li && t.type === 'checkbox') { data.tasks.find(x => x.id === li.dataset.task)!.done = t.checked; commit() }
+})
+
+const taskForm = $<HTMLFormElement>('#task-add')
+taskForm.addEventListener('submit', e => {
+  e.preventDefault()
+  const f = new FormData(taskForm)
+  data.tasks.push({ id: uid(), title: String(f.get('title')).trim(), cat: String(f.get('cat')), dur: +f.get('dur')!, done: false })
+  taskForm.reset()
+  commit()
+  ;(taskForm.elements.namedItem('cat') as HTMLSelectElement).innerHTML = catOptions()
+})
+
+// Desktop: drag tasks from the pool onto the timeline.
+document.addEventListener('dragstart', e => {
+  const li = (e.target as HTMLElement).closest<HTMLElement>('[data-task]')
+  if (li) e.dataTransfer!.setData('text/plain', li.dataset.task!)
+})
+document.addEventListener('dragover', e => { if ((e.target as HTMLElement).closest('.col')) e.preventDefault() })
+document.addEventListener('drop', e => {
+  const col = (e.target as HTMLElement).closest<HTMLElement>('.col')
+  if (!col) return
+  e.preventDefault()
+  placeTask(e.dataTransfer!.getData('text/plain'), col.dataset.date!, minuteAt(col, e.clientY))
+})
+
+// Blocks: drag to move, drag the bottom grip to resize. Touch needs a short hold so swipes still scroll.
+let drag: { el: HTMLElement; b: Block; resize: boolean; x0: number; y0: number; active: boolean; moved: boolean; timer?: number } | null = null
+const main = $('#main')
+
+main.addEventListener('pointerdown', e => {
+  const t = e.target as HTMLElement
+  const el = t.closest<HTMLElement>('.block')
+  if (!el || t.matches('.tick') || e.button > 0) return
+  const d = drag = { el, b: find(el.dataset.id!), resize: t.matches('.grip'), x0: e.clientX, y0: e.clientY, active: e.pointerType !== 'touch', moved: false, timer: 0 }
+  const activate = () => { d.active = true; el.setPointerCapture(e.pointerId); el.classList.add('lifted') }
+  if (d.active) activate(); else d.timer = window.setTimeout(activate, 280)
+})
+
+main.addEventListener('pointermove', e => {
+  if (!drag) return
+  const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0
+  if (!drag.active) { if (Math.hypot(dx, dy) > 8) { clearTimeout(drag.timer); drag = null } return }
+  if (!drag.moved && Math.hypot(dx, dy) < 4) return
+  drag.moved = true
+  const dm = snap(dy / HOUR * 60)
+  if (drag.resize) drag.el.style.height = `${px(Math.max(drag.b.end - drag.b.start + dm, MIN_LENGTH))}px`
+  else drag.el.style.translate = `${view === 'week' ? dx : 0}px ${px(dm)}px`
+})
+
+main.addEventListener('pointerup', e => {
+  const d = drag
+  drag = null
+  if (!d) return
+  clearTimeout(d.timer)
+  if (!d.moved) { d.el.classList.remove('lifted'); if (!(e.target as HTMLElement).matches('.tick')) openEditor(d.b); return }
+  const dm = snap((e.clientY - d.y0) / HOUR * 60)
+  if (d.resize) {
+    const end = Math.max(d.b.start + MIN_LENGTH, d.b.end + dm)
+    if (end > d.b.end) return void runDelay(d.b.id, end - d.b.end)
+    d.b.end = end
+  } else {
+    const shift = Math.max(-d.b.start, dm)
+    d.b.start += shift
+    d.b.end += shift
+    const col = document.elementsFromPoint(e.clientX, e.clientY).find(x => x.matches('.col')) as HTMLElement | undefined
+    if (col) d.b.date = col.dataset.date!
+  }
+  commit()
+})
+
+main.addEventListener('pointercancel', () => { if (drag) { clearTimeout(drag.timer); drag = null; render() } })
+document.addEventListener('touchmove', e => { if (drag?.active) e.preventDefault() }, { passive: false })
+main.addEventListener('contextmenu', e => { if ((e.target as HTMLElement).closest('.block')) e.preventDefault() })
+
+// ---------- boot ----------
+applyTheme()
+;(taskForm.elements.namedItem('cat') as HTMLSelectElement).innerHTML = catOptions()
+render()
+focusNow()
+save()
+setInterval(() => { if (!drag && !document.querySelector('dialog[open]')) render() }, 30_000)
+
+if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js')

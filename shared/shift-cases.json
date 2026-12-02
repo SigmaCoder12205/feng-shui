@@ -1,0 +1,63 @@
+[
+  {
+    "name": "shift blocks cascade",
+    "slots": [["a", 0, 60, "shift"], ["b", 60, 120, "shift"], ["c", 130, 200, "shift"]],
+    "delay": ["a", 20], "answers": {},
+    "expect": [["a", 0, 80], ["b", 80, 140], ["c", 140, 210]]
+  },
+  {
+    "name": "free gap absorbs the delay",
+    "slots": [["a", 0, 60, "shift"], ["b", 90, 120, "shift"]],
+    "delay": ["a", 20], "answers": {},
+    "expect": [["a", 0, 80], ["b", 90, 120]]
+  },
+  {
+    "name": "pushed block shrinks to fit before a pinned block",
+    "slots": [["a", 0, 60, "shift"], ["b", 60, 90, "shift"], ["c", 100, 160, "pinned"]],
+    "delay": ["a", 30], "answers": {},
+    "expect": [["a", 0, 90], ["b", 90, 100], ["c", 100, 160]]
+  },
+  {
+    "name": "pushed block jumps past a pinned block when it cannot fit",
+    "slots": [["a", 0, 60, "shift"], ["b", 60, 80, "shift"], ["c", 85, 120, "pinned"], ["d", 130, 150, "shift"]],
+    "delay": ["a", 30], "answers": {},
+    "expect": [["a", 0, 90], ["b", 120, 140], ["c", 85, 120], ["d", 140, 160]]
+  },
+  {
+    "name": "late block overlaps a pinned block instead of shrinking",
+    "slots": [["a", 0, 60, "shift"], ["c", 60, 120, "pinned"]],
+    "delay": ["a", 30], "answers": {},
+    "expect": [["a", 0, 90], ["c", 60, 120]]
+  },
+  {
+    "name": "ask block waits for an answer",
+    "slots": [["a", 0, 60, "shift"], ["b", 60, 90, "ask"]],
+    "delay": ["a", 15], "answers": {},
+    "needs": "b",
+    "expect": [["a", 0, 60], ["b", 60, 90]]
+  },
+  {
+    "name": "ask answered shift",
+    "slots": [["a", 0, 60, "shift"], ["b", 60, 90, "ask"]],
+    "delay": ["a", 15], "answers": { "b": "shift" },
+    "expect": [["a", 0, 75], ["b", 75, 105]]
+  },
+  {
+    "name": "ask answered shrink",
+    "slots": [["a", 0, 60, "shift"], ["b", 60, 90, "ask"]],
+    "delay": ["a", 15], "answers": { "b": "shrink" },
+    "expect": [["a", 0, 75], ["b", 75, 90]]
+  },
+  {
+    "name": "ask answered leave",
+    "slots": [["a", 0, 60, "shift"], ["b", 60, 90, "ask"], ["c", 90, 100, "shift"]],
+    "delay": ["a", 15], "answers": { "b": "leave" },
+    "expect": [["a", 0, 75], ["b", 60, 90], ["c", 90, 100]]
+  },
+  {
+    "name": "shrink keeps a minimum length",
+    "slots": [["a", 0, 60, "shift"], ["b", 60, 70, "ask"]],
+    "delay": ["a", 30], "answers": { "b": "shrink" },
+    "expect": [["a", 0, 90], ["b", 90, 95]]
+  }
+]

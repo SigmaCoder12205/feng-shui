@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#161A23">
+  <meta name="description" content="A calendar that bends with your day.">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <title>Feng Shui</title>
+</head>
+<body>
+  <header class="top">
+    <h1 id="title"></h1>
+    <nav class="views" aria-label="View">
+      <button data-view="day">Day</button>
+      <button data-view="week">Week</button>
+      <button data-view="month">Month</button>
+      <button data-view="year">Year</button>
+    </nav>
+    <div class="nav">
+      <button data-nav="-1" aria-label="Previous">‹</button>
+      <button data-nav="0">Today</button>
+      <button data-nav="1" aria-label="Next">›</button>
+      <button id="pool-toggle" class="only-small">Tasks</button>
+      <button id="settings-open" aria-label="Settings">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.4 7.4 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.4 7.4 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.5 7.5 0 0 0 0 2l-2 1.6 2 3.4 2.4-1c.5.4 1.1.8 1.7 1l.4 2.5h4l.4-2.5c.6-.2 1.2-.6 1.7-1l2.4 1 2-3.4zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main id="main"></main>
+
+  <aside id="pool" aria-label="Tasks">
+    <h2>Tasks</h2>
+    <p class="hint">Drag a task onto your day. On a phone, tap it, then tap a time.</p>
+    <form id="task-add">
+      <input name="title" placeholder="Add a task" required autocomplete="off">
+      <div class="row">
+        <select name="dur" aria-label="How long">
+          <option value="15">15 min</option><option value="30" selected>30 min</option>
+          <option value="45">45 min</option><option value="60">1 hr</option>
+          <option value="90">1.5 hr</option><option value="120">2 hr</option>
+        </select>
+        <select name="cat" aria-label="Category"></select>
+        <button class="primary">Add</button>
+      </div>
+    </form>
+    <ul id="tasks"></ul>
+  </aside>
+
+  <section id="now-bar" aria-live="polite"></section>
+
+  <dialog id="editor">
+    <form method="dialog">
+      <h2 id="ed-heading">New block</h2>
+      <label>What <input name="title" placeholder="Out with mates, maybe" autocomplete="off"></label>
+      <div class="row">
+        <label>From <input type="time" name="start" required></label>
+        <label>To <input type="time" name="end" required></label>
+      </div>
+      <div class="row">
+        <label>Date <input type="date" name="date" required></label>
+        <label>Category <select name="cat"></select></label>
+      </div>
+      <label>If something before it runs late
+        <select name="mode">
+          <option value="shift">Move it later</option>
+          <option value="pinned">Keep it where it is</option>
+          <option value="ask">Ask me</option>
+        </select>
+      </label>
+      <fieldset class="toggles">
+        <label><input type="checkbox" name="approx"> Times are rough</label>
+        <label><input type="checkbox" name="tbd"> Not decided yet</label>
+        <label><input type="checkbox" name="todo"> Tick it off when done</label>
+        <label><input type="checkbox" name="skipped"> Skipped</label>
+      </fieldset>
+      <menu>
+        <button value="delete" id="ed-delete" class="danger" formnovalidate>Delete</button>
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="save" class="primary">Save</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="ask">
+    <form method="dialog">
+      <h2>Running into the next thing</h2>
+      <p id="ask-text"></p>
+      <menu class="stack">
+        <button value="shift" class="primary">Move it later</button>
+        <button value="shrink">Shorten it</button>
+        <button value="leave">Leave it overlapping</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="settings">
+    <form method="dialog">
+      <h2>Settings</h2>
+      <div class="row">
+        <label>Look
+          <select name="theme">
+            <option value="fengshui">Feng Shui</option>
+            <option value="gnome">GNOME</option>
+          </select>
+        </label>
+        <label>Accent <input type="color" name="accent"></label>
+      </div>
+      <button type="button" id="accent-reset" class="link">Use the look's own accent</button>
+      <div class="row">
+        <label>Day starts <select name="dayStart"></select></label>
+        <label>Day ends <select name="dayEnd"></select></label>
+      </div>
+      <h3>Categories</h3>
+      <ul id="cat-list"></ul>
+      <button type="button" id="cat-add" class="link">Add a category</button>
+      <menu><button value="close" class="primary">Done</button></menu>
+    </form>
+  </dialog>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

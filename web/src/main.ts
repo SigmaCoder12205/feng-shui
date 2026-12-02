@@ -8,17 +8,19 @@ import { delay, MIN_LENGTH, type Answer, type Mode } from './shift.ts'
 interface Block {
   id: string; date: string; start: number; end: number; mode: Mode
   title: string; cat: string; approx: boolean; tbd: boolean; todo: boolean; done: boolean; skipped: boolean
+  note?: string
 }
 interface Task { id: string; title: string; cat: string; dur: number; done: boolean }
 interface Cat { id: string; name: string; color: string }
 type Theme = keyof typeof tokens.themes
-interface Settings { dayStart: number; dayEnd: number; theme: Theme; accent: string }
+interface Settings { dayStart: number; dayEnd: number; theme: Theme; accent: string; hidden?: string[]; railClosed?: boolean }
 interface Data { blocks: Block[]; tasks: Task[]; cats: Cat[]; settings: Settings }
 type View = 'day' | 'week' | 'month' | 'year'
 
 const KEY = 'fengshui:v1'
-const HOUR = 72 // px per hour on the timeline
+const HOUR = 80 // px per hour on the timeline
 const SNAP = 5 // minutes
+const DURS = [15, 30, 45, 60, 90, 120]
 
 // ---------- helpers ----------
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector(s) as T
@@ -34,23 +36,49 @@ const hourLabel = (h: number) => new Date(2000, 0, 1, h).toLocaleTimeString([], 
 const hhmm = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
 const fromHhmm = (s: string) => { const [h, m] = s.split(':').map(Number); return h * 60 + m }
 const snap = (m: number, to = SNAP) => Math.round(m / to) * to
-const dur = (m: number) => m < 60 ? `${m} min` : `${+(m / 60).toFixed(1)} hr`
+const span = (m: number) => m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}`
 const px = (m: number) => m / 60 * HOUR
 const weekNo = (d: Date) => { // ISO 8601: the week containing Thursday decides the year
   const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()))
   t.setUTCDate(t.getUTCDate() + 4 - (t.getUTCDay() || 7))
   return Math.ceil(((t.getTime() - Date.UTC(t.getUTCFullYear(), 0, 1)) / 864e5 + 1) / 7)
 }
+const MODE_LABEL: Record<Mode, string> = { shift: 'Moves with the day', pinned: 'Pinned', ask: 'Asks first' }
 
 // ---------- motion ----------
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
 const spring = { type: 'spring', stiffness: 520, damping: 42, mass: 0.9 } as const
+const snappy = { type: 'spring', stiffness: 700, damping: 32 } as const
+
 // New view content arrives from the direction you moved; a plain view switch just settles in.
 function enter(dir: number) {
   const els = [...$('#main').children] as HTMLElement[]
   if (calm.matches) return void animate(els, { opacity: [0, 1] }, { duration: 0.12 })
   animate(els, { opacity: [0, 1], x: [dir * 28, 0], y: [dir ? 0 : 6, 0] }, spring)
 }
+
+// FLIP: blocks that moved (running late, start next, drag) glide to their new place instead of jumping.
+function withFlip(fn: () => void) {
+  const before = new Map([...document.querySelectorAll<HTMLElement>('.block')].map(el => [el.dataset.id!, el.getBoundingClientRect()]))
+  fn()
+  if (calm.matches) return
+  for (const el of document.querySelectorAll<HTMLElement>('.block')) {
+    const a = before.get(el.dataset.id!)
+    if (!a) continue
+    const b = el.getBoundingClientRect()
+    const dx = a.left - b.left, dy = a.top - b.top
+    if (Math.abs(dx) + Math.abs(dy) > 1) animate(el, { x: [dx, 0], y: [dy, 0] }, spring)
+  }
+}
+
+function moveInk() {
+  const btn = $(`.views [data-view="${view}"]`)
+  const ink = $('.views-ink')
+  const to = { x: btn.offsetLeft - 3, width: btn.offsetWidth }
+  if (calm.matches || !ink.style.width) { ink.style.width = `${to.width}px`; ink.style.transform = `translateX(${to.x}px)`; return }
+  animate(ink, { x: to.x, width: to.width }, { type: 'spring', stiffness: 480, damping: 34 })
+}
+
 function openDialog(d: HTMLDialogElement) {
   d.returnValue = ''
   d.showModal()
@@ -69,6 +97,16 @@ for (const d of document.querySelectorAll('dialog')) {
   d.addEventListener('cancel', e => { e.preventDefault(); closeDialog(d, '') })
 }
 
+// Tactile press on every button: springs down on press, back on release.
+document.addEventListener('pointerdown', e => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('button:not(:disabled), .task')
+  if (!b || calm.matches) return
+  animate(b, { scale: 0.95 }, snappy)
+  const up = () => { animate(b, { scale: 1 }, snappy); removeEventListener('pointerup', up); removeEventListener('pointercancel', up) }
+  addEventListener('pointerup', up)
+  addEventListener('pointercancel', up)
+})
+
 // ---------- data ----------
 function seed(): Data {
   const date = iso(new Date())
@@ -82,7 +120,7 @@ function seed(): Data {
       b('Wake up', 'routine', '07:00', '07:10'),
       b('Get ready for work', 'routine', '07:10', '07:40', { approx: true }),
       b('Get to work', 'travel', '07:51', '08:40'),
-      b('Work', 'work', '08:50', '15:15'),
+      b('Work', 'work', '08:50', '15:15', { note: 'Leave on time if you can.' }),
       b('Head home, or out with mates', 'social', '15:15', '16:30', { approx: true, tbd: true, mode: 'ask' }),
     ],
     tasks: [
@@ -100,20 +138,23 @@ function load(): Data {
 
 let data = load()
 const save = () => localStorage.setItem(KEY, JSON.stringify(data))
-const commit = () => { save(); render() }
+const commit = () => { save(); withFlip(render) }
 const find = (id: string) => data.blocks.find(b => b.id === id)!
 const cat = (id: string): Cat => {
   const c = data.cats.find(c => c.id === id)
   // colour lands in style attributes, so only accept plain hex
   return c && /^#[0-9a-f]{6}$/i.test(c.color) ? c : { id, name: c?.name ?? '', color: '#8D95A8' }
 }
-const blocksOn = (date: string) => data.blocks.filter(b => b.date === date).sort((a, b) => a.start - b.start)
+const shown = (b: Block) => !data.settings.hidden?.includes(b.cat)
+const blocksOn = (date: string) => data.blocks.filter(b => b.date === date && shown(b)).sort((a, b) => a.start - b.start)
 
 // ---------- state ----------
 let view: View = 'day'
 let cursor = new Date()
+let miniMonth = new Date(cursor.getFullYear(), cursor.getMonth(), 1)
 let range = { from: 6, to: 23 } // hours shown on the current timeline
 let armed: string | null = null // task picked up by tap, waiting to be placed
+let draft = { dur: 30, cat: data.cats[0]?.id ?? 'routine' } // quick-add chips
 
 // ---------- theme ----------
 function applyTheme() {
@@ -122,6 +163,7 @@ function applyTheme() {
   for (const [k, v] of Object.entries(t)) s.setProperty(`--${k}`, v)
   if (data.settings.accent) s.setProperty('--accent', data.settings.accent)
   document.documentElement.dataset.theme = data.settings.theme
+  document.body.classList.toggle('rail-closed', !!data.settings.railClosed)
   $('meta[name=theme-color]').setAttribute('content', t.bg)
 }
 
@@ -134,8 +176,9 @@ function render() {
     view === 'week' ? timeline(Array.from({ length: 7 }, (_, i) => addDays(weekStart(cursor), i))) :
     view === 'month' ? month() : year()
   renderHeader()
-  renderNowBar()
+  renderDock()
   renderPool()
+  renderRail()
 }
 
 function renderHeader() {
@@ -144,35 +187,41 @@ function renderHeader() {
   const [num, top, sub] =
     view === 'day' ? [String(cursor.getDate()).padStart(2, '0'), opt({ weekday: 'long' }), opt({ month: 'long', year: 'numeric' })] :
     view === 'week' ? [`W${weekNo(ws)}`, iso(ws) === iso(weekStart(new Date())) ? 'This week' : `Week of ${opt({ day: 'numeric', month: 'short' }, ws)}`, opt({ month: 'long', year: 'numeric' }, we)] :
-    view === 'month' ? [String(cursor.getMonth() + 1).padStart(2, '0'), opt({ month: 'long' }), String(cursor.getFullYear())] :
+    view === 'month' ? [opt({ month: 'short' }), opt({ month: 'long' }), String(cursor.getFullYear())] :
     [String(cursor.getFullYear()).slice(2), String(cursor.getFullYear()), `${data.blocks.filter(b => b.date.startsWith(`${cursor.getFullYear()}-`)).length} planned`]
-  $('#title').innerHTML = `<span class="num">${num}</span><span class="sub"><b>${top}</b>${sub}</span>`
-  $('.views').style.setProperty('--i', String(['day', 'week', 'month', 'year'].indexOf(view)))
+  $('#title').innerHTML = `<span class="num">${num}</span><span class="sub"><b>${top}</b><span>${sub}</span></span>`
   document.querySelectorAll<HTMLElement>('[data-view]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === view)))
-  $('#pool-toggle').textContent = `Tasks (${data.tasks.filter(t => !t.done).length})`
+  $('#pool-toggle').textContent = `Tasks ${data.tasks.filter(t => !t.done).length}`
+  moveInk()
 }
 
 function timeline(days: Date[]) {
   const dates = days.map(iso)
-  const bs = data.blocks.filter(b => dates.includes(b.date))
+  const bs = data.blocks.filter(b => dates.includes(b.date) && shown(b))
   const { dayStart, dayEnd } = data.settings
   const from = Math.min(dayStart, ...bs.map(b => Math.floor(b.start / 60)))
   const to = Math.min(24, Math.max(dayEnd, ...bs.map(b => Math.ceil(b.end / 60))))
   range = { from, to }
   const today = iso(new Date())
-  const heads = days.length > 1 ? `<div class="col-heads">${days.map(d => `
-    <button class="col-head${iso(d) === today ? ' is-today' : ''}" data-goto="${iso(d)}">
+  const heads = days.length > 1 ? `<div class="col-heads">${days.map(d => {
+    const n = blocksOn(iso(d)).length
+    return `<button class="col-head${iso(d) === today ? ' is-today' : ''}" data-goto="${iso(d)}">
       <span>${d.toLocaleDateString([], { weekday: 'short' })}</span><b>${d.getDate()}</b>
-    </button>`).join('')}</div>` : ''
+      <i class="dots">${'<em></em>'.repeat(Math.min(n, 4))}</i>
+    </button>`
+  }).join('')}</div>` : ''
+  const lines = Array.from({ length: to - from }, (_, i) =>
+    `<i class="hr" style="top:${px(i * 60)}px"></i><i class="half" style="top:${px(i * 60 + 30)}px"></i>`).join('')
   return `${heads}
   <div class="grid" style="--cols:${days.length};height:${px((to - from) * 60)}px">
+    <div class="lines" aria-hidden="true">${lines}</div>
     <div class="gutter">${Array.from({ length: to - from }, (_, i) =>
       `<span style="top:${px(i * 60)}px">${hourLabel(from + i)}</span>`).join('')}</div>
     ${dates.map(d => column(d, bs.filter(b => b.date === d), d === today)).join('')}
   </div>`
 }
 
-const PIN = '<svg class="pin" viewBox="0 0 16 16" aria-label="Pinned"><path fill="currentColor" d="M10 1l5 5-2 1-3 3 .5 3.5L9 15 6 12l-4 4-1-1 4-4-3-3 1.5-1.5L6 7l3-3z"/></svg>'
+const PIN = '<svg class="pin" viewBox="0 0 16 16" aria-label="Pinned"><path d="M10 1l5 5-2 1-3 3 .5 3.5L9 15 6 12l-4 4-1-1 4-4-3-3 1.5-1.5L6 7l3-3z"/></svg>'
 
 function column(date: string, bs: Block[], isToday: boolean) {
   const pos = lanes(bs)
@@ -181,14 +230,22 @@ function column(date: string, bs: Block[], isToday: boolean) {
   return `<div class="col" data-date="${date}">
     ${bs.map(b => {
       const p = pos.get(b.id)!
-      const cls = ['block', b.approx && 'approx', b.tbd && 'tbd', b.done && 'done', b.skipped && 'skipped', b.end - b.start < 45 && 'short', b.end - b.start < 20 && 'tiny', isToday && !b.skipped && b.start <= n && n < b.end && 'live'].filter(Boolean).join(' ')
-      const prog = Math.round((n - b.start) / (b.end - b.start) * 100)
-      return `<div class="${cls}" data-id="${b.id}" style="--c:${cat(b.cat).color};--p:${prog}%;top:${px(b.start - base)}px;height:max(16px, ${px(b.end - b.start)}px);left:${p.lane / p.of * 100}%;width:${100 / p.of}%">
-        ${b.todo ? `<input type="checkbox" class="tick" ${b.done ? 'checked' : ''} aria-label="Done">` : ''}
-        <div class="b-body">
-          <strong>${esc(b.title) || 'Open time'}</strong>
-          <span class="b-time">${b.approx ? '~' : ''}${clock(b.start)} – ${b.approx ? '~' : ''}${clock(b.end)}${b.tbd ? ', not decided' : ''}</span>
-        </div>
+      const len = b.end - b.start
+      const size = len < 25 ? 'pill' : len < 60 ? 'compact' : 'rich'
+      const isLive = isToday && !b.skipped && b.start <= n && n < b.end
+      const cls = ['block', size, b.approx && 'approx', b.tbd && 'tbd', b.done && 'done', b.skipped && 'skipped', isLive && 'live'].filter(Boolean).join(' ')
+      const prog = Math.round((n - b.start) / len * 100)
+      const title = `<strong>${esc(b.title) || 'Open time'}</strong>`
+      const time = `<span class="b-time">${b.approx ? '~' : ''}${clock(b.start)} – ${b.approx ? '~' : ''}${clock(b.end)}</span>`
+      const status = b.tbd ? '<span class="status">Undecided</span>' : isLive ? '<span class="status live-pill">Now</span>' : ''
+      const tick = b.todo ? `<input type="checkbox" class="tick" ${b.done ? 'checked' : ''} aria-label="Done">` : ''
+      const body =
+        size === 'pill' ? `<div class="b-row">${tick}${title}${time}</div>` :
+        size === 'compact' ? (len < 45 ? `<div class="b-row">${tick}${title}${status}${time}</div>` : `<div class="b-row">${tick}${title}${status}</div>${time}`) :
+        `<div class="b-row">${tick}${title}${status}<span class="badge">${span(len)}</span></div>${time}
+         <div class="b-foot">${b.note ? `<p class="note">${esc(b.note)}</p>` : ''}<span class="meta">${esc(cat(b.cat).name)}<i></i>${MODE_LABEL[b.mode]}</span></div>`
+      return `<div class="${cls}" data-id="${b.id}" style="--c:${cat(b.cat).color};--p:${prog}%;top:${px(b.start - base)}px;height:${px(len)}px;left:${p.lane / p.of * 100}%;width:${100 / p.of}%">
+        <div class="b-body">${body}</div>
         ${b.mode === 'pinned' ? PIN : ''}
         <i class="grip" aria-hidden="true"></i>
       </div>`
@@ -197,7 +254,9 @@ function column(date: string, bs: Block[], isToday: boolean) {
   </div>`
 }
 
-// Overlapping blocks sit side by side in lanes.
+// Overlapping blocks sit side by side in lanes. Short blocks claim their drawn height (a pill is
+// taller than ten minutes), so a pill never hides under the block that follows it.
+const PILL_MIN = 26 / HOUR * 60
 function lanes(bs: Block[]) {
   const pos = new Map<string, { lane: number; of: number }>()
   let group: Block[] = [], ends: number[] = [], groupEnd = -1
@@ -206,10 +265,11 @@ function lanes(bs: Block[]) {
     if (b.start >= groupEnd) flush()
     let lane = ends.findIndex(e => e <= b.start)
     if (lane < 0) lane = ends.push(0) - 1
-    ends[lane] = b.end
+    const end = Math.max(b.end, b.start + PILL_MIN)
+    ends[lane] = end
     pos.set(b.id, { lane, of: 0 })
     group.push(b)
-    groupEnd = Math.max(groupEnd, b.end)
+    groupEnd = Math.max(groupEnd, end)
   }
   flush()
   return pos
@@ -225,8 +285,8 @@ function month() {
     const bs = blocksOn(k).filter(b => !b.skipped)
     return `<button class="cell${d.getMonth() !== first.getMonth() ? ' out' : ''}${k === today ? ' is-today' : ''}" data-goto="${k}">
       <b>${d.getDate()}</b>
-      ${bs.slice(0, 3).map(b => `<span class="chip" style="--c:${cat(b.cat).color}">${esc(b.title) || 'Open time'}</span>`).join('')}
-      ${bs.length > 3 ? `<span class="more">+${bs.length - 3}</span>` : ''}
+      ${bs.slice(0, 3).map(b => `<span class="chip-ev" style="--c:${cat(b.cat).color}"><i></i>${esc(b.title) || 'Open time'}</span>`).join('')}
+      ${bs.length > 3 ? `<span class="more">+${bs.length - 3} more</span>` : ''}
     </button>`
   })
   return `<div class="month"><div class="dow">${dow.join('')}</div><div class="cells">${cells.join('')}</div></div>`
@@ -235,7 +295,7 @@ function month() {
 function year() {
   const y = cursor.getFullYear(), today = iso(new Date())
   const counts = new Map<string, number>()
-  for (const b of data.blocks) if (b.date.startsWith(`${y}-`) && !b.skipped) counts.set(b.date, (counts.get(b.date) ?? 0) + 1)
+  for (const b of data.blocks) if (b.date.startsWith(`${y}-`) && !b.skipped && shown(b)) counts.set(b.date, (counts.get(b.date) ?? 0) + 1)
   return `<div class="year">${Array.from({ length: 12 }, (_, m) => {
     const first = new Date(y, m, 1), start = weekStart(first)
     const days = Array.from({ length: 42 }, (_, i) => addDays(start, i)).map(d => {
@@ -247,36 +307,71 @@ function year() {
   }).join('')}</div>`
 }
 
+function renderRail() {
+  const first = miniMonth, start = weekStart(first)
+  const today = iso(new Date()), sel = iso(cursor)
+  $('#mini-title').textContent = first.toLocaleDateString([], { month: 'long', year: 'numeric' })
+  $('#mini-grid').innerHTML =
+    Array.from({ length: 7 }, (_, i) => `<span class="dow-s">${addDays(start, i).toLocaleDateString([], { weekday: 'narrow' })}</span>`).join('') +
+    Array.from({ length: 42 }, (_, i) => {
+      const d = addDays(start, i), k = iso(d)
+      const busy = data.blocks.some(b => b.date === k && shown(b))
+      return `<button data-goto="${k}" class="${[d.getMonth() !== first.getMonth() && 'out', k === today && 'is-today', k === sel && 'is-sel', busy && 'busy'].filter(Boolean).join(' ')}" aria-label="${d.toDateString()}">${d.getDate()}</button>`
+    }).join('')
+  const hidden = data.settings.hidden ?? []
+  $('#legend').innerHTML = data.cats.map(c => {
+    const n = data.blocks.filter(b => b.cat === c.id && b.date === sel).length
+    return `<li><button data-filter="${c.id}" aria-pressed="${!hidden.includes(c.id)}" style="--c:${cat(c.id).color}">
+      <i class="sw"></i><span>${esc(c.name)}</span><em>${n || ''}</em></button></li>`
+  }).join('')
+}
+
 function live() {
   const n = nowMin()
   const bs = blocksOn(iso(new Date())).filter(b => !b.skipped)
   return { cur: bs.find(b => b.start <= n && n < b.end), next: bs.find(b => b.start > n) }
 }
 
-function renderNowBar() {
+function renderDock() {
   const { cur, next } = live()
   const name = (b: Block) => `<b>${esc(b.title) || 'open time'}</b>`
-  $('#now-bar').innerHTML = `
-    <p class="now-text">${cur ? `<i class="dot" style="--c:${cat(cur.cat).color}"></i>` : ''}<span>${
-      cur ? `Now ${name(cur)}, until ${cur.approx ? '~' : ''}${clock(cur.end)}` :
-      next ? `Free until ${clock(next.start)}, then ${name(next)}` : 'Nothing else planned today'}</span></p>
+  const left = cur ? cur.end - nowMin() : 0
+  $('#dock').innerHTML = `
     ${cur ? `<i class="progress" style="--c:${cat(cur.cat).color};--p:${(nowMin() - cur.start) / (cur.end - cur.start) * 100}%"></i>` : ''}
-    <div class="actions">
-      <div class="late" role="group" aria-label="Running late">
-        <span>Running late</span>${[5, 10, 15, 30].map(m => `<button data-late="${m}" ${cur ? '' : 'disabled'}>+${m}</button>`).join('')}
-      </div>
-      <button data-act="next" ${next ? '' : 'disabled'}>Start next now</button>
-      <button data-act="skip" ${cur || next ? '' : 'disabled'}>Skip ${cur ? 'this' : 'next'}</button>
-    </div>`
+    <p class="dock-text">${cur ? `<i class="dot" style="--c:${cat(cur.cat).color}"></i>` : ''}<span>${
+      cur ? `${name(cur)} <em>${span(left)} left</em>` :
+      next ? `Free until <em>${clock(next.start)}</em>` : 'Nothing else today'}</span></p>
+    <i class="sep"></i>
+    <div class="late" role="group" aria-label="Running late">
+      <span>Late</span>${[5, 10, 15, 30].map(m => `<button data-late="${m}" ${cur ? '' : 'disabled'}>+${m}</button>`).join('')}
+    </div>
+    <i class="sep"></i>
+    <button data-act="next" class="dock-btn" ${next ? '' : 'disabled'}>Start next</button>
+    <button data-act="skip" class="dock-btn" ${cur || next ? '' : 'disabled'}>Skip</button>`
 }
 
 function renderPool() {
-  $('#tasks').innerHTML = data.tasks.map(t => `
+  const open = data.tasks.filter(t => !t.done), done = data.tasks.filter(t => t.done)
+  const row = (t: Task) => `
     <li class="task${t.done ? ' done' : ''}${armed === t.id ? ' armed' : ''}" draggable="true" data-task="${t.id}" style="--c:${cat(t.cat).color}">
       <input type="checkbox" ${t.done ? 'checked' : ''} aria-label="Done">
-      <span class="t-title">${esc(t.title)}</span><span class="t-dur">${dur(t.dur)}</span>
-      <button class="t-del" aria-label="Delete ${esc(t.title)}">×</button>
-    </li>`).join('') || '<li class="empty">Nothing waiting. Add a task above.</li>'
+      <span class="t-title">${esc(t.title)}</span>
+      <span class="t-dur">${span(t.dur)}</span>
+      <button class="t-del" aria-label="Delete ${esc(t.title)}"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+    </li>`
+  const group = (label: string, ts: Task[]) => ts.length ? `<section class="group"><h3>${label}<em>${ts.length}</em></h3><ul>${ts.map(row).join('')}</ul></section>` : ''
+  $('#tasks').innerHTML =
+    group('Quick, 30 min or less', open.filter(t => t.dur <= 30)) +
+    group('Longer', open.filter(t => t.dur > 30)) +
+    group('Done', done) || '<p class="empty">Nothing waiting. Type a task above and press Enter.</p>'
+  $('#pool-count').textContent = `${open.length} open`
+  renderChips()
+}
+
+function renderChips() {
+  const c = cat(draft.cat)
+  $('#q-dur').innerHTML = `<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 5v3l2 1.5"/></svg>${span(draft.dur)}`
+  $('#q-cat').innerHTML = `<i class="sw" style="--c:${c.color}"></i>${esc(c.name)}`
 }
 
 function catOptions(selected?: string) {
@@ -288,7 +383,7 @@ function focusNow() {
   const today = iso(new Date())
   const inView = view === 'day' ? iso(cursor) === today : iso(weekStart(cursor)) === iso(weekStart(new Date()))
   const m = inView ? nowMin() : data.settings.dayStart * 60
-  $('#main').scrollTop = Math.max(0, px(m - range.from * 60) - 120)
+  $('#main').scrollTop = Math.max(0, px(m - range.from * 60) - 160)
 }
 
 // ---------- actions ----------
@@ -321,11 +416,57 @@ function placeTask(id: string, date: string, start: number) {
   data.tasks = data.tasks.filter(x => x !== t)
   armed = null
   document.body.classList.remove('pool-open')
-  commit()
+  save()
+  render()
+  const el = $(`.block[data-id="${data.blocks.at(-1)!.id}"]`)
+  if (el && !calm.matches) animate(el, { opacity: [0, 1], scale: [0.96, 1] }, spring)
 }
 
 const minuteAt = (col: HTMLElement, y: number) =>
   Math.max(0, range.from * 60 + Math.floor((y - col.getBoundingClientRect().top) / HOUR * 60 / 15) * 15)
+
+// Drop preview: shows where a dragged or tapped task will land.
+function ghost(col: HTMLElement | null, y = 0, taskId = armed) {
+  document.querySelector('.ghost')?.remove()
+  const t = data.tasks.find(x => x.id === taskId)
+  if (!col || !t) return
+  const m = minuteAt(col, y)
+  col.insertAdjacentHTML('beforeend', `<div class="ghost" style="--c:${cat(t.cat).color};top:${px(m - range.from * 60)}px;height:${px(t.dur)}px">
+    <strong>${esc(t.title)}</strong><span class="b-time">${clock(m)} – ${clock(m + t.dur)}</span></div>`)
+}
+
+// ---------- quick add ----------
+const quick = $<HTMLFormElement>('#quick')
+const qInput = quick.elements.namedItem('title') as HTMLInputElement
+
+// "Gym 1h #health" or "Call mum 15m": duration and category come from the text, chips follow along.
+function readQuick() {
+  let text = qInput.value
+  const d = text.match(/(?:^|\s)(\d+(?:\.\d+)?)\s*(h|hr|hrs|m|min|mins)\b/i)
+  if (d) { draft.dur = Math.max(5, Math.round(+d[1] * (d[2][0].toLowerCase() === 'h' ? 60 : 1))); text = text.replace(d[0], ' ') }
+  const c = text.match(/(?:^|\s)#(\S+)/)
+  const hit = c && data.cats.find(x => x.name.toLowerCase().replace(/\s+/g, '').startsWith(c[1].toLowerCase()))
+  if (hit) { draft.cat = hit.id; text = text.replace(c![0], ' ') }
+  renderChips()
+  return text.replace(/\s+/g, ' ').trim()
+}
+qInput.addEventListener('input', readQuick)
+quick.addEventListener('submit', e => {
+  e.preventDefault()
+  const title = readQuick()
+  if (!title) return
+  data.tasks.push({ id: uid(), title, cat: draft.cat, dur: draft.dur, done: false })
+  quick.reset()
+  commit()
+  const li = $(`[data-task="${data.tasks.at(-1)!.id}"]`)
+  if (li && !calm.matches) animate(li, { opacity: [0, 1], y: [-6, 0] }, spring)
+})
+$('#q-dur').addEventListener('click', () => { draft.dur = DURS[(DURS.indexOf(draft.dur) + 1) % DURS.length] ?? 30; renderChips() })
+$('#q-cat').addEventListener('click', () => {
+  const i = data.cats.findIndex(c => c.id === draft.cat)
+  draft.cat = data.cats[(i + 1) % data.cats.length].id
+  renderChips()
+})
 
 // ---------- editor ----------
 const editor = $<HTMLDialogElement>('#editor')
@@ -344,6 +485,7 @@ function openEditor(b: Block) {
   field('end').value = hhmm(Math.min(b.end, 24 * 60 - 1))
   field('date').value = b.date
   field('mode').value = b.mode
+  field('note').value = b.note ?? ''
   for (const k of ['approx', 'tbd', 'todo', 'skipped'] as const) field(k).checked = b[k]
   openDialog(editor)
 }
@@ -360,7 +502,7 @@ editor.addEventListener('close', () => {
   Object.assign(b, {
     title: field('title').value.trim(), start, end, date: field('date').value, cat: field('cat').value,
     mode: field('mode').value as Mode, approx: field('approx').checked, tbd: field('tbd').checked,
-    todo: field('todo').checked, skipped: field('skipped').checked,
+    todo: field('todo').checked, skipped: field('skipped').checked, note: field('note').value.trim() || undefined,
   })
   if (!data.blocks.includes(b)) data.blocks.push(b)
   commit()
@@ -376,7 +518,7 @@ function renderCats() {
     <li data-cat="${c.id}">
       <input type="color" value="${c.color}" aria-label="Colour for ${esc(c.name)}">
       <input value="${esc(c.name)}" aria-label="Category name">
-      <button type="button" class="t-del" aria-label="Delete ${esc(c.name)}" ${data.cats.length < 2 ? 'disabled' : ''}>×</button>
+      <button type="button" class="t-del" aria-label="Delete ${esc(c.name)}" ${data.cats.length < 2 ? 'disabled' : ''}><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
     </li>`).join('')
 }
 
@@ -402,28 +544,32 @@ stForm.addEventListener('input', e => {
   else if (t.name === 'accent') data.settings.accent = t.value
   else if (t.name === 'dayStart' || t.name === 'dayEnd') data.settings[t.name] = +t.value
   applyTheme()
-  commit()
+  save()
+  render()
 })
 
 stForm.addEventListener('click', e => {
-  const t = e.target as HTMLElement
+  const t = (e.target as HTMLElement).closest<HTMLElement>('button')
+  if (!t) return
   if (t.id === 'accent-reset') { data.settings.accent = ''; sField('accent').value = tokens.themes[data.settings.theme].accent }
   else if (t.id === 'cat-add') data.cats.push({ id: uid(), name: 'New category', color: '#7AA6A1' })
   else if (t.matches('[data-cat] .t-del')) {
     const id = t.closest<HTMLElement>('[data-cat]')!.dataset.cat!
     data.cats = data.cats.filter(c => c.id !== id)
     for (const x of [...data.blocks, ...data.tasks]) if (x.cat === id) x.cat = data.cats[0].id
+    if (draft.cat === id) draft.cat = data.cats[0].id
   } else return
   renderCats()
   applyTheme()
-  commit()
+  save()
+  render()
 })
 
 // ---------- events ----------
 document.addEventListener('click', e => {
   const t = e.target as HTMLElement
-  const go = (fn: () => void, dir = 0) => { fn(); render(); focusNow(); enter(dir) }
-  const el = t.closest<HTMLElement>('[data-view],[data-nav],[data-goto],[data-month],[data-late],[data-act],#settings-open,#pool-toggle')
+  const go = (fn: () => void, dir = 0) => { fn(); miniMonth = new Date(cursor.getFullYear(), cursor.getMonth(), 1); render(); focusNow(); enter(dir) }
+  const el = t.closest<HTMLElement>('[data-view],[data-nav],[data-goto],[data-month],[data-mini],[data-filter],[data-late],[data-act],#settings-open,#pool-toggle,#rail-toggle')
   if (el?.dataset.view) return go(() => { view = el.dataset.view as View })
   if (el?.dataset.nav) return go(() => {
     const n = +el.dataset.nav!
@@ -432,8 +578,18 @@ document.addEventListener('click', e => {
       view === 'day' ? addDays(d, n) : view === 'week' ? addDays(d, 7 * n) :
       view === 'month' ? new Date(d.getFullYear(), d.getMonth() + n, 1) : new Date(d.getFullYear() + n, d.getMonth(), 1)
   }, +el.dataset.nav)
-  if (el?.dataset.goto) return go(() => { cursor = parse(el.dataset.goto!); view = 'day' })
+  if (el?.dataset.goto) {
+    const to = parse(el.dataset.goto)
+    return go(() => { if (!el.closest('#rail') || view === 'year' || view === 'month') view = 'day'; cursor = to }, Math.sign(+to - +cursor))
+  }
   if (el?.dataset.month) return go(() => { cursor = new Date(cursor.getFullYear(), +el.dataset.month!, 1); view = 'month' })
+  if (el?.dataset.mini) { miniMonth = new Date(miniMonth.getFullYear(), miniMonth.getMonth() + +el.dataset.mini, 1); return renderRail() }
+  if (el?.dataset.filter) {
+    const id = el.dataset.filter, h = new Set(data.settings.hidden ?? [])
+    if (h.has(id)) h.delete(id); else h.add(id)
+    data.settings.hidden = [...h]
+    return commit()
+  }
   if (el?.dataset.late) { const { cur } = live(); if (cur) runDelay(cur.id, +el.dataset.late); return }
   if (el?.dataset.act) {
     const { cur, next } = live(), n = nowMin()
@@ -447,12 +603,18 @@ document.addEventListener('click', e => {
   }
   if (el?.id === 'settings-open') return openSettings()
   if (el?.id === 'pool-toggle') return document.body.classList.toggle('pool-open')
+  if (el?.id === 'rail-toggle') {
+    data.settings.railClosed = !document.body.classList.contains('rail-closed')
+    document.body.classList.toggle('rail-closed', data.settings.railClosed)
+    save()
+    return requestAnimationFrame(moveInk)
+  }
 
-  // pool
+  // backlog
   const li = t.closest<HTMLElement>('[data-task]')
   if (li) {
     const id = li.dataset.task!
-    if (t.matches('.t-del')) { data.tasks = data.tasks.filter(x => x.id !== id); return commit() }
+    if (t.closest('.t-del')) { data.tasks = data.tasks.filter(x => x.id !== id); return commit() }
     if (t.matches('input')) return
     armed = armed === id ? null : id
     if (armed && matchMedia('(max-width: 760px)').matches) document.body.classList.remove('pool-open')
@@ -477,26 +639,28 @@ document.addEventListener('change', e => {
   if (li && t.type === 'checkbox') { data.tasks.find(x => x.id === li.dataset.task)!.done = t.checked; commit() }
 })
 
-const taskForm = $<HTMLFormElement>('#task-add')
-taskForm.addEventListener('submit', e => {
-  e.preventDefault()
-  const f = new FormData(taskForm)
-  data.tasks.push({ id: uid(), title: String(f.get('title')).trim(), cat: String(f.get('cat')), dur: +f.get('dur')!, done: false })
-  taskForm.reset()
-  commit()
-  ;(taskForm.elements.namedItem('cat') as HTMLSelectElement).innerHTML = catOptions()
-})
-
-// Desktop: drag tasks from the pool onto the timeline.
+// Desktop: drag tasks from the backlog onto the timeline, with a live landing preview.
+let dragTask: string | null = null
 document.addEventListener('dragstart', e => {
   const li = (e.target as HTMLElement).closest<HTMLElement>('[data-task]')
-  if (li) e.dataTransfer!.setData('text/plain', li.dataset.task!)
+  if (!li) return
+  dragTask = li.dataset.task!
+  e.dataTransfer!.setData('text/plain', dragTask)
+  e.dataTransfer!.effectAllowed = 'move'
+  document.body.classList.add('dragging-task')
 })
-document.addEventListener('dragover', e => { if ((e.target as HTMLElement).closest('.col')) e.preventDefault() })
+document.addEventListener('dragover', e => {
+  const col = (e.target as HTMLElement).closest<HTMLElement>('.col')
+  if (!col) return
+  e.preventDefault()
+  ghost(col, e.clientY, dragTask)
+})
+document.addEventListener('dragend', () => { dragTask = null; ghost(null); document.body.classList.remove('dragging-task') })
 document.addEventListener('drop', e => {
   const col = (e.target as HTMLElement).closest<HTMLElement>('.col')
   if (!col) return
   e.preventDefault()
+  ghost(null)
   placeTask(e.dataTransfer!.getData('text/plain'), col.dataset.date!, minuteAt(col, e.clientY))
 })
 
@@ -514,7 +678,10 @@ main.addEventListener('pointerdown', e => {
 })
 
 main.addEventListener('pointermove', e => {
-  if (!drag) return
+  if (!drag) {
+    if (armed) ghost((e.target as HTMLElement).closest<HTMLElement>('.col'), e.clientY)
+    return
+  }
   const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0
   if (!drag.active) { if (Math.hypot(dx, dy) > 8) { clearTimeout(drag.timer); drag = null } return }
   if (!drag.moved && Math.hypot(dx, dy) < 4) return
@@ -523,6 +690,7 @@ main.addEventListener('pointermove', e => {
   if (drag.resize) drag.el.style.height = `${px(Math.max(drag.b.end - drag.b.start + dm, MIN_LENGTH))}px`
   else drag.el.style.translate = `${view === 'week' ? dx : 0}px ${px(dm)}px`
 })
+main.addEventListener('pointerleave', () => { if (armed) ghost(null) })
 
 main.addEventListener('pointerup', e => {
   const d = drag
@@ -542,19 +710,20 @@ main.addEventListener('pointerup', e => {
     const col = document.elementsFromPoint(e.clientX, e.clientY).find(x => x.matches('.col')) as HTMLElement | undefined
     if (col) d.b.date = col.dataset.date!
   }
-  commit()
+  save()
+  render()
 })
 
 main.addEventListener('pointercancel', () => { if (drag) { clearTimeout(drag.timer); drag = null; render() } })
 document.addEventListener('touchmove', e => { if (drag?.active) e.preventDefault() }, { passive: false })
 main.addEventListener('contextmenu', e => { if ((e.target as HTMLElement).closest('.block')) e.preventDefault() })
+addEventListener('resize', moveInk)
 
 // ---------- boot ----------
 applyTheme()
-;(taskForm.elements.namedItem('cat') as HTMLSelectElement).innerHTML = catOptions()
 render()
 focusNow()
 save()
-setInterval(() => { if (!drag && !document.querySelector('dialog[open]')) render() }, 30_000)
+setInterval(() => { if (!drag && !armed && !document.querySelector('dialog[open]')) render() }, 30_000)
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js')

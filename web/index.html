@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#161A23">
+  <meta name="theme-color" content="#09090B">
   <meta name="description" content="A calendar that bends with your day.">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -11,46 +11,81 @@
   <title>Feng Shui</title>
 </head>
 <body>
-  <header class="top">
-    <h1 id="title"></h1>
-    <nav class="views" aria-label="View">
-      <button data-view="day">Day</button>
-      <button data-view="week">Week</button>
-      <button data-view="month">Month</button>
-      <button data-view="year">Year</button>
-    </nav>
-    <div class="nav">
-      <button data-nav="-1" aria-label="Previous">‹</button>
-      <button data-nav="0">Today</button>
-      <button data-nav="1" aria-label="Next">›</button>
-      <button id="pool-toggle" class="only-small">Tasks</button>
-      <button id="settings-open" aria-label="Settings">
-        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.4 7.4 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.4 7.4 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.5 7.5 0 0 0 0 2l-2 1.6 2 3.4 2.4-1c.5.4 1.1.8 1.7 1l.4 2.5h4l.4-2.5c.6-.2 1.2-.6 1.7-1l2.4 1 2-3.4zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg>
-      </button>
+  <aside id="rail" aria-label="Calendar navigation">
+    <div class="brand">
+      <img src="icon.svg" alt="" width="22" height="22">
+      <span>Feng Shui</span>
     </div>
-  </header>
 
-  <main id="main"></main>
-
-  <aside id="pool" aria-label="Tasks">
-    <h2>Tasks</h2>
-    <p class="hint">Drag a task onto your day. On a phone, tap it, then tap a time.</p>
-    <form id="task-add">
-      <input name="title" placeholder="Add a task" required autocomplete="off">
-      <div class="row">
-        <select name="dur" aria-label="How long">
-          <option value="15">15 min</option><option value="30" selected>30 min</option>
-          <option value="45">45 min</option><option value="60">1 hr</option>
-          <option value="90">1.5 hr</option><option value="120">2 hr</option>
-        </select>
-        <select name="cat" aria-label="Category"></select>
-        <button class="primary">Add</button>
+    <section class="mini-cal" aria-label="Jump to a date">
+      <div class="mini-head">
+        <b id="mini-title"></b>
+        <span>
+          <button class="icon-btn" data-mini="-1" aria-label="Previous month"><svg viewBox="0 0 16 16"><path d="M10 3 5 8l5 5"/></svg></button>
+          <button class="icon-btn" data-mini="1" aria-label="Next month"><svg viewBox="0 0 16 16"><path d="m6 3 5 5-5 5"/></svg></button>
+        </span>
       </div>
-    </form>
-    <ul id="tasks"></ul>
+      <div id="mini-grid" class="mini-days"></div>
+    </section>
+
+    <button class="today-btn" data-nav="0">
+      <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.5"/><circle cx="8" cy="8" r="6"/></svg>
+      Jump to today
+    </button>
+
+    <section class="legend" aria-label="Categories">
+      <h2>Categories</h2>
+      <ul id="legend"></ul>
+    </section>
+
+    <button class="rail-settings" id="settings-open">
+      <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>
+      Settings
+    </button>
   </aside>
 
-  <section id="now-bar" aria-live="polite"></section>
+  <div id="center">
+    <header class="top">
+      <button class="icon-btn" id="rail-toggle" aria-label="Toggle sidebar">
+        <svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2.5"/><path d="M6 2.5v11"/></svg>
+      </button>
+      <h1 id="title"></h1>
+      <nav class="views" aria-label="View">
+        <i class="views-ink" aria-hidden="true"></i>
+        <button data-view="day">Day</button>
+        <button data-view="week">Week</button>
+        <button data-view="month">Month</button>
+        <button data-view="year">Year</button>
+      </nav>
+      <div class="nav">
+        <button class="icon-btn" data-nav="-1" aria-label="Previous"><svg viewBox="0 0 16 16"><path d="M10 3 5 8l5 5"/></svg></button>
+        <button class="icon-btn" data-nav="1" aria-label="Next"><svg viewBox="0 0 16 16"><path d="m6 3 5 5-5 5"/></svg></button>
+        <button id="pool-toggle" class="only-small"></button>
+      </div>
+    </header>
+
+    <main id="main"></main>
+
+    <section id="dock" aria-live="polite"></section>
+  </div>
+
+  <aside id="pool" aria-label="Tasks">
+    <div class="pool-head">
+      <h2>Backlog</h2>
+      <span id="pool-count"></span>
+    </div>
+    <form id="quick" autocomplete="off">
+      <svg viewBox="0 0 16 16" class="quick-plus" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+      <input name="title" placeholder="Add a task, e.g. Gym 1h #health" required aria-label="New task">
+      <div class="quick-row">
+        <button type="button" class="chip" id="q-dur" aria-label="Duration, click to change"></button>
+        <button type="button" class="chip" id="q-cat" aria-label="Category, click to change"></button>
+        <button class="send" aria-label="Add task"><svg viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
+      </div>
+    </form>
+    <p class="hint">Drag onto the timeline. On a phone, tap a task, then tap a time.</p>
+    <div id="tasks"></div>
+  </aside>
 
   <dialog id="editor">
     <form method="dialog">
@@ -71,6 +106,7 @@
           <option value="ask">Ask me</option>
         </select>
       </label>
+      <label>Notes <textarea name="note" rows="2" placeholder="Anything to remember"></textarea></label>
       <fieldset class="toggles">
         <label><input type="checkbox" name="approx"> Times are rough</label>
         <label><input type="checkbox" name="tbd"> Not decided yet</label>

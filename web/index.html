@@ -60,6 +60,7 @@
       <div class="nav">
         <button class="icon-btn" data-nav="-1" aria-label="Previous"><svg viewBox="0 0 16 16"><path d="M10 3 5 8l5 5"/></svg></button>
         <button class="icon-btn" data-nav="1" aria-label="Next"><svg viewBox="0 0 16 16"><path d="m6 3 5 5-5 5"/></svg></button>
+        <button class="icon-btn help" popovertarget="guide" aria-label="How Feng Shui works" title="How it works">?</button>
         <button id="pool-toggle" class="only-small"></button>
       </div>
     </header>
@@ -71,19 +72,19 @@
 
   <aside id="pool" aria-label="Tasks">
     <div class="pool-head">
-      <h2>Backlog</h2>
+      <h2>Tasks</h2>
       <span id="pool-count"></span>
     </div>
     <form id="quick" autocomplete="off">
       <svg viewBox="0 0 16 16" class="quick-plus" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
-      <input name="title" placeholder="Add a task, e.g. Gym 1h #health" required aria-label="New task">
+      <input name="title" placeholder="Add a task, like Gym 1h" required aria-label="New task">
       <div class="quick-row">
-        <button type="button" class="chip" id="q-dur" aria-label="Duration, click to change"></button>
-        <button type="button" class="chip" id="q-cat" aria-label="Category, click to change"></button>
+        <button type="button" class="chip" id="q-dur" aria-label="How long it takes, click to change" title="How long it takes. Click to change."></button>
+        <button type="button" class="chip" id="q-cat" aria-label="Category, click to change" title="Category. Click to change."></button>
         <button class="send" aria-label="Add task"><svg viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button>
       </div>
     </form>
-    <p class="hint">Drag onto the timeline. On a phone, tap a task, then tap a time.</p>
+    <p class="hint">Drag a task onto your day to give it a time. On a phone, tap the task, then tap a time.</p>
     <div id="tasks"></div>
   </aside>
 
@@ -99,20 +100,23 @@
         <label>Date <input type="date" name="date" required></label>
         <label>Category <select name="cat"></select></label>
       </div>
-      <label>If something before it runs late
+      <label>If the thing before it runs over
         <select name="mode">
-          <option value="shift">Move it later</option>
-          <option value="pinned">Keep it where it is</option>
-          <option value="ask">Ask me</option>
+          <option value="shift">Flexible: move it later</option>
+          <option value="pinned">Fixed: keep it at this time</option>
+          <option value="ask">Ask me each time</option>
         </select>
       </label>
       <label>Notes <textarea name="note" rows="2" placeholder="Anything to remember"></textarea></label>
+      <details class="more">
+      <summary>More options</summary>
       <fieldset class="toggles">
         <label><input type="checkbox" name="approx"> Times are rough</label>
         <label><input type="checkbox" name="tbd"> Not decided yet</label>
         <label><input type="checkbox" name="todo"> Tick it off when done</label>
         <label><input type="checkbox" name="skipped"> Skipped</label>
       </fieldset>
+      </details>
       <menu>
         <button value="delete" id="ed-delete" class="danger" formnovalidate>Delete</button>
         <button value="cancel" formnovalidate>Cancel</button>
@@ -120,6 +124,16 @@
       </menu>
     </form>
   </dialog>
+
+  <div id="guide" popover>
+    <h2>How Feng Shui works</h2>
+    <ul>
+      <li><b>Your day runs top to bottom.</b> Click any empty time to add a plan, or drag one in from your tasks.</li>
+      <li><b>Flexible plans move on their own.</b> If something runs over, they slide later. Fixed plans stay put.</li>
+      <li><b>Running late?</b> Tap +5m or +15m at the bottom and the rest of your day shifts to fit.</li>
+    </ul>
+    <button class="primary" popovertarget="guide" popovertargetaction="hide">Got it</button>
+  </div>
 
   <dialog id="ask">
     <form method="dialog">

@@ -1,5 +1,6 @@
 import '@fontsource-variable/plus-jakarta-sans'
 import '@fontsource-variable/jetbrains-mono'
+import '@fontsource-variable/bricolage-grotesque/opsz.css' // optical sizes: tighter, punchier cuts at heading sizes
 import { animate } from 'motion'
 import './style.css'
 import tokens from '../../shared/tokens.json'
@@ -13,7 +14,7 @@ interface Block {
 interface Task { id: string; title: string; cat: string; dur: number; done: boolean }
 interface Cat { id: string; name: string; color: string }
 type Theme = keyof typeof tokens.themes
-interface Settings { dayStart: number; dayEnd: number; theme: Theme; accent: string; hidden?: string[]; railClosed?: boolean }
+interface Settings { dayStart: number; dayEnd: number; theme: Theme; accent: string; hidden?: string[]; railClosed?: boolean; seenGuide?: boolean }
 interface Data { blocks: Block[]; tasks: Task[]; cats: Cat[]; settings: Settings }
 type View = 'day' | 'week' | 'month' | 'year'
 
@@ -43,7 +44,13 @@ const weekNo = (d: Date) => { // ISO 8601: the week containing Thursday decides 
   t.setUTCDate(t.getUTCDate() + 4 - (t.getUTCDay() || 7))
   return Math.ceil(((t.getTime() - Date.UTC(t.getUTCFullYear(), 0, 1)) / 864e5 + 1) / 7)
 }
-const MODE_LABEL: Record<Mode, string> = { shift: 'Moves with the day', pinned: 'Pinned', ask: 'Asks first' }
+// Plain words for the three late-running modes, as people see them on blocks.
+const MODE_LABEL: Record<Mode, string> = { shift: 'Flexible', pinned: 'Fixed', ask: 'Asks me' }
+const MODE_HINT: Record<Mode, string> = {
+  shift: 'Moves later on its own if something before it runs over',
+  pinned: 'Stays at this time, even if things run over',
+  ask: 'Asks you what to do if something before it runs over',
+}
 
 // ---------- motion ----------
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
@@ -221,7 +228,7 @@ function timeline(days: Date[]) {
   </div>`
 }
 
-const PIN = '<svg class="pin" viewBox="0 0 16 16" aria-label="Pinned"><path d="M10 1l5 5-2 1-3 3 .5 3.5L9 15 6 12l-4 4-1-1 4-4-3-3 1.5-1.5L6 7l3-3z"/></svg>'
+const PIN = '<svg class="pin" viewBox="0 0 16 16" aria-label="Fixed time"><path d="M10 1l5 5-2 1-3 3 .5 3.5L9 15 6 12l-4 4-1-1 4-4-3-3 1.5-1.5L6 7l3-3z"/></svg>'
 
 function column(date: string, bs: Block[], isToday: boolean) {
   const pos = lanes(bs)
@@ -243,10 +250,10 @@ function column(date: string, bs: Block[], isToday: boolean) {
         size === 'pill' ? `<div class="b-row">${tick}${title}${time}</div>` :
         size === 'compact' ? (len < 45 ? `<div class="b-row">${tick}${title}${status}${time}</div>` : `<div class="b-row">${tick}${title}${status}</div>${time}`) :
         `<div class="b-row">${tick}${title}${status}<span class="badge">${span(len)}</span></div>${time}
-         <div class="b-foot">${b.note ? `<p class="note">${esc(b.note)}</p>` : ''}<span class="meta">${esc(cat(b.cat).name)}<i></i>${MODE_LABEL[b.mode]}</span></div>`
-      return `<div class="${cls}" data-id="${b.id}" style="--c:${cat(b.cat).color};--p:${prog}%;top:${px(b.start - base)}px;height:${px(len)}px;left:${p.lane / p.of * 100}%;width:${100 / p.of}%">
+         ${len < 75 ? '' : `<div class="b-foot">${b.note && len >= 105 ? `<p class="note">${esc(b.note)}</p>` : ''}<span class="meta"><span class="mode m-${b.mode}" title="${MODE_HINT[b.mode]}">${MODE_LABEL[b.mode]}</span>${esc(cat(b.cat).name)}</span></div>`}`
+      return `<div class="${cls}" data-id="${b.id}" title="${esc(b.title) || 'Open time'}, ${MODE_LABEL[b.mode].toLowerCase()}. Click to edit, drag to move." style="--c:${cat(b.cat).color};--p:${prog}%;top:${px(b.start - base)}px;height:${px(len)}px;left:${p.lane / p.of * 100}%;width:${100 / p.of}%">
         <div class="b-body">${body}</div>
-        ${b.mode === 'pinned' ? PIN : ''}
+        ${b.mode === 'pinned' && (size !== 'rich' || len < 75) ? PIN : ''}
         <i class="grip" aria-hidden="true"></i>
       </div>`
     }).join('')}
@@ -342,12 +349,12 @@ function renderDock() {
       cur ? `${name(cur)} <em>${span(left)} left</em>` :
       next ? `Free until <em>${clock(next.start)}</em>` : 'Nothing else today'}</span></p>
     <i class="sep"></i>
-    <div class="late" role="group" aria-label="Running late">
-      <span>Late</span>${[5, 10, 15, 30].map(m => `<button data-late="${m}" ${cur ? '' : 'disabled'}>+${m}</button>`).join('')}
+    <div class="late" role="group" aria-label="Running late: push your flexible plans back">
+      <span title="Push your flexible plans back">Running late?</span>${[5, 10, 15, 30].map(m => `<button data-late="${m}" title="${cur ? `Push the rest of today back ${m} minutes` : 'Works while something is happening'}" ${cur ? '' : 'disabled'}>+${m}m</button>`).join('')}
     </div>
     <i class="sep"></i>
-    <button data-act="next" class="dock-btn" ${next ? '' : 'disabled'}>Start next</button>
-    <button data-act="skip" class="dock-btn" ${cur || next ? '' : 'disabled'}>Skip</button>`
+    <button data-act="next" class="dock-btn" title="Finish what’s on now and start the next thing" ${next ? '' : 'disabled'}>Start next now</button>
+    <button data-act="skip" class="dock-btn" title="Skip ${cur ? "what’s on now" : 'the next thing'}" ${cur || next ? '' : 'disabled'}>Skip</button>`
 }
 
 function renderPool() {
@@ -363,8 +370,8 @@ function renderPool() {
   $('#tasks').innerHTML =
     group('Quick, 30 min or less', open.filter(t => t.dur <= 30)) +
     group('Longer', open.filter(t => t.dur > 30)) +
-    group('Done', done) || '<p class="empty">Nothing waiting. Type a task above and press Enter.</p>'
-  $('#pool-count').textContent = `${open.length} open`
+    group('Done', done) || '<p class="empty">No tasks yet. Type one above and press Enter.</p>'
+  $('#pool-count').textContent = `${open.length} to do`
   renderChips()
 }
 
@@ -677,9 +684,23 @@ main.addEventListener('pointerdown', e => {
   if (d.active) activate(); else d.timer = window.setTimeout(activate, 280)
 })
 
+// Empty time shows where a click would land, so it's clear you can add something there.
+function slotHint(col: HTMLElement | null, y = 0) {
+  const old = document.querySelector<HTMLElement>('.slot-hint')
+  if (!col) return old?.remove()
+  const m = minuteAt(col, y)
+  const top = `${px(m - range.from * 60)}px`
+  if (old?.parentElement === col) { old.style.top = top; old.lastElementChild!.textContent = clock(m); return }
+  old?.remove()
+  col.insertAdjacentHTML('beforeend', `<div class="slot-hint" style="top:${top}" aria-hidden="true"><span>+ Click to schedule</span><span class="b-time">${clock(m)}</span></div>`)
+}
+
 main.addEventListener('pointermove', e => {
   if (!drag) {
-    if (armed) ghost((e.target as HTMLElement).closest<HTMLElement>('.col'), e.clientY)
+    const t = e.target as HTMLElement
+    const col = t.closest<HTMLElement>('.col')
+    if (armed) ghost(col, e.clientY)
+    else slotHint(e.pointerType === 'mouse' && !t.closest('.block') ? col : null, e.clientY)
     return
   }
   const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0
@@ -690,7 +711,7 @@ main.addEventListener('pointermove', e => {
   if (drag.resize) drag.el.style.height = `${px(Math.max(drag.b.end - drag.b.start + dm, MIN_LENGTH))}px`
   else drag.el.style.translate = `${view === 'week' ? dx : 0}px ${px(dm)}px`
 })
-main.addEventListener('pointerleave', () => { if (armed) ghost(null) })
+main.addEventListener('pointerleave', () => { ghost(null); slotHint(null) })
 
 main.addEventListener('pointerup', e => {
   const d = drag
@@ -719,11 +740,20 @@ document.addEventListener('touchmove', e => { if (drag?.active) e.preventDefault
 main.addEventListener('contextmenu', e => { if ((e.target as HTMLElement).closest('.block')) e.preventDefault() })
 addEventListener('resize', moveInk)
 
+// ---------- first-run guide ----------
+const guide = $('#guide')
+guide.addEventListener('toggle', e => {
+  if ((e as ToggleEvent).newState !== 'closed' || data.settings.seenGuide) return
+  data.settings.seenGuide = true
+  save()
+})
+
 // ---------- boot ----------
 applyTheme()
 render()
 focusNow()
 save()
+if (!data.settings.seenGuide) guide.showPopover()
 setInterval(() => { if (!drag && !armed && !document.querySelector('dialog[open]')) render() }, 30_000)
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js')

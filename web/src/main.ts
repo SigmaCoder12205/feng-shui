@@ -5,6 +5,7 @@ import { animate } from 'motion'
 import './style.css'
 import tokens from '../../shared/tokens.json'
 import { delay, MIN_LENGTH, type Answer, type Mode } from './shift.ts'
+import { signIn, signOut, startSync, type Status } from './sync.ts'
 
 interface Block {
   id: string; date: string; start: number; end: number; mode: Mode
@@ -15,7 +16,7 @@ interface Task { id: string; title: string; cat: string; dur: number; done: bool
 interface Cat { id: string; name: string; color: string }
 type Theme = keyof typeof tokens.themes
 interface Settings { dayStart: number; dayEnd: number; theme: Theme; accent: string; hidden?: string[]; railClosed?: boolean; seenGuide?: boolean }
-interface Data { blocks: Block[]; tasks: Task[]; cats: Cat[]; settings: Settings }
+interface Data { blocks: Block[]; tasks: Task[]; cats: Cat[]; settings: Settings; updated?: number }
 type View = 'day' | 'week' | 'month' | 'year'
 
 const KEY = 'fengshui:v1'
@@ -144,7 +145,7 @@ function load(): Data {
 }
 
 let data = load()
-const save = () => localStorage.setItem(KEY, JSON.stringify(data))
+const save = () => { data.updated = Date.now(); localStorage.setItem(KEY, JSON.stringify(data)); sync?.changed() }
 const commit = () => { save(); withFlip(render) }
 const find = (id: string) => data.blocks.find(b => b.id === id)!
 const cat = (id: string): Cat => {
@@ -748,11 +749,38 @@ guide.addEventListener('toggle', e => {
   save()
 })
 
+// ---------- account & sync ----------
+const acct = $('#account')
+const STATUS: Record<Status, string> = { off: '', syncing: 'Syncing…', synced: 'Synced to your account', error: 'Couldn’t sync. Will retry when you come back online.' }
+function showAccount(s: Status, email?: string) {
+  acct.innerHTML = email
+    ? `<p>Signed in as <b>${esc(email)}</b>. ${STATUS[s]}</p><button type="button" id="sign-out">Sign out</button>`
+    : `<p>Sign in to keep your calendar on all your devices.</p>
+       <div class="row"><input type="email" id="acct-email" placeholder="you@example.com" aria-label="Email" autocomplete="email"><button type="button" id="sign-in">Email me a link</button></div>`
+}
+acct.addEventListener('click', async e => {
+  const t = e.target as HTMLElement
+  if (t.id === 'sign-out') { await signOut(); return showAccount('off') }
+  if (t.id !== 'sign-in') return
+  const email = ($('#acct-email') as HTMLInputElement).value.trim()
+  if (!/^\S+@\S+\.\S+$/.test(email)) return void ($('#acct-email') as HTMLInputElement).focus()
+  t.textContent = 'Sending…'
+  const { error } = await signIn(email)
+  acct.innerHTML = error ? `<p>Couldn’t send the link: ${esc(error.message)}</p>` : `<p>Check <b>${esc(email)}</b> and tap the link to sign in.</p>`
+})
+showAccount('off')
+const sync = startSync(() => data, d => {
+  data = d
+  localStorage.setItem(KEY, JSON.stringify(data))
+  applyTheme()
+  render()
+}, showAccount)
+
 // ---------- boot ----------
 applyTheme()
 render()
 focusNow()
-save()
+if (!data.updated) save()
 if (!data.settings.seenGuide) guide.showPopover()
 setInterval(() => { if (!drag && !armed && !document.querySelector('dialog[open]')) render() }, 30_000)
 

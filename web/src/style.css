@@ -483,6 +483,9 @@ details.more[open] summary { margin-bottom: 10px; }
   .views { flex: 1; }
   .views button { flex: 1; padding: 0 4px; }
   .only-small { display: grid !important; place-items: center; }
+  .top { position: relative; }
+  #settings-open-sm { position: absolute; top: 14px; right: 12px; width: 40px; height: 40px; background: var(--surface); box-shadow: var(--control); }
+  #settings-open-sm svg { width: 18px; height: 18px; }
   #pool-toggle { padding: 0 12px; }
   input:not([type=checkbox]):not([type=color]), textarea { font-size: 16px; } /* stops iOS zoom on focus */
   #pool {

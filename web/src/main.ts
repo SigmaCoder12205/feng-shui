@@ -577,7 +577,7 @@ stForm.addEventListener('click', e => {
 document.addEventListener('click', e => {
   const t = e.target as HTMLElement
   const go = (fn: () => void, dir = 0) => { fn(); miniMonth = new Date(cursor.getFullYear(), cursor.getMonth(), 1); render(); focusNow(); enter(dir) }
-  const el = t.closest<HTMLElement>('[data-view],[data-nav],[data-goto],[data-month],[data-mini],[data-filter],[data-late],[data-act],#settings-open,#pool-toggle,#rail-toggle')
+  const el = t.closest<HTMLElement>('[data-view],[data-nav],[data-goto],[data-month],[data-mini],[data-filter],[data-late],[data-act],#settings-open,#settings-open-sm,#pool-toggle,#rail-toggle')
   if (el?.dataset.view) return go(() => { view = el.dataset.view as View })
   if (el?.dataset.nav) return go(() => {
     const n = +el.dataset.nav!
@@ -609,7 +609,7 @@ document.addEventListener('click', e => {
     if (el.dataset.act === 'skip') (cur ?? next)!.skipped = true
     return commit()
   }
-  if (el?.id === 'settings-open') return openSettings()
+  if (el?.id === 'settings-open' || el?.id === 'settings-open-sm') return openSettings()
   if (el?.id === 'pool-toggle') return document.body.classList.toggle('pool-open')
   if (el?.id === 'rail-toggle') {
     data.settings.railClosed = !document.body.classList.contains('rail-closed')

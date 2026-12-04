@@ -44,9 +44,20 @@ export function startSync<T extends { updated?: number }>(
   addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pull() })
   addEventListener('online', pull)
   setInterval(() => { if (document.visibilityState === 'visible') pull() }, 30_000) // pick up other devices' changes
-  return { changed: () => { clearTimeout(timer); timer = window.setTimeout(push, 800) } }
+  return {
+    changed: () => { clearTimeout(timer); timer = window.setTimeout(push, 800) },
+    // Upload anything still waiting, then sign out. The next sign-in on this device starts fresh.
+    signOut: async () => {
+      clearTimeout(timer)
+      await push()
+      localStorage.removeItem(LINKED)
+      await sb.auth.signOut()
+    },
+  }
 }
 
-export const signIn = (email: string) =>
-  sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname } })
-export const signOut = () => sb.auth.signOut()
+const back = () => location.origin + location.pathname
+export const sendLink = (email: string) => sb.auth.signInWithOtp({ email, options: { emailRedirectTo: back() } })
+export const signIn = (email: string, password: string) => sb.auth.signInWithPassword({ email, password })
+export const signUp = (email: string, password: string) => sb.auth.signUp({ email, password, options: { emailRedirectTo: back() } })
+export const setPassword = (password: string) => sb.auth.updateUser({ password })

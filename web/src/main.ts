@@ -5,7 +5,7 @@ import { animate } from 'motion'
 import './style.css'
 import tokens from '../../shared/tokens.json'
 import { delay, MIN_LENGTH, type Answer, type Mode } from './shift.ts'
-import { signIn, signOut, startSync, type Status } from './sync.ts'
+import { sendLink, setPassword, signIn, signUp, startSync, type Status } from './sync.ts'
 
 interface Block {
   id: string; date: string; start: number; end: number; mode: Mode
@@ -751,22 +751,62 @@ guide.addEventListener('toggle', e => {
 
 // ---------- account & sync ----------
 const acct = $('#account')
-const STATUS: Record<Status, string> = { off: '', syncing: 'Syncing…', synced: 'Synced to your account', error: 'Couldn’t sync. Will retry when you come back online.' }
+const STATUS: Record<Status, string> = { off: '', syncing: 'Syncing…', synced: 'Synced to your account.', error: 'Couldn’t sync. It will try again when you’re back online.' }
+let shownAs: string | undefined | null = null // which account the panel shows; null forces a redraw
+const val = (id: string) => ($(`#${id}`) as HTMLInputElement | null)?.value.trim() ?? ''
+const say = (html: string) => { $('#acct-msg').innerHTML = html }
+
+// Only redraw when the account changes, so a sync tick never wipes what someone is typing.
 function showAccount(s: Status, email?: string) {
-  acct.innerHTML = email
-    ? `<p>Signed in as <b>${esc(email)}</b>. ${STATUS[s]}</p><button type="button" id="sign-out">Sign out</button>`
-    : `<p>Sign in to keep your calendar on all your devices.</p>
-       <div class="row"><input type="email" id="acct-email" placeholder="you@example.com" aria-label="Email" autocomplete="email"><button type="button" id="sign-in">Email me a link</button></div>`
+  if (email !== shownAs) {
+    shownAs = email
+    acct.innerHTML = email
+      ? `<p>Signed in as <b>${esc(email)}</b>. <span id="acct-status"></span></p>
+         <div class="row"><input type="password" id="acct-new-pass" placeholder="New password" aria-label="New password" autocomplete="new-password" minlength="6"><button type="button" id="set-pass">Set password</button></div>
+         <p id="acct-msg"></p>
+         <button type="button" id="sign-out">Sign out</button>`
+      : `<p>Sign in to keep your calendar on all your devices.</p>
+         <input type="email" id="acct-email" placeholder="Email" aria-label="Email" autocomplete="email">
+         <input type="password" id="acct-pass" placeholder="Password (6 or more characters)" aria-label="Password" autocomplete="current-password">
+         <div class="row"><button type="button" id="sign-in" class="primary">Sign in</button><button type="button" id="sign-up">Create account</button></div>
+         <p id="acct-msg"></p>
+         <button type="button" id="send-link" class="link">No password? Email me a sign-in link</button>`
+  }
+  const st = document.querySelector('#acct-status')
+  if (st) st.textContent = STATUS[s]
 }
+
 acct.addEventListener('click', async e => {
-  const t = e.target as HTMLElement
-  if (t.id === 'sign-out') { await signOut(); return showAccount('off') }
-  if (t.id !== 'sign-in') return
-  const email = ($('#acct-email') as HTMLInputElement).value.trim()
-  if (!/^\S+@\S+\.\S+$/.test(email)) return void ($('#acct-email') as HTMLInputElement).focus()
-  t.textContent = 'Sending…'
-  const { error } = await signIn(email)
-  acct.innerHTML = error ? `<p>Couldn’t send the link: ${esc(error.message)}</p>` : `<p>Check <b>${esc(email)}</b> and tap the link to sign in.</p>`
+  const t = e.target as HTMLButtonElement
+  if (!t.id || t.tagName !== 'BUTTON') return
+  if (t.id === 'sign-out') {
+    t.disabled = true
+    await sync.signOut()
+    data = { ...seed(), blocks: [], tasks: [], settings: data.settings, cats: data.cats }
+    save()
+    render()
+    shownAs = null
+    showAccount('off')
+    return say('Signed out. Your calendar is safe in your account.')
+  }
+  if (t.id === 'set-pass') {
+    const pass = val('acct-new-pass')
+    if (pass.length < 6) return say('Use at least 6 characters.')
+    const { error } = await setPassword(pass)
+    return say(error ? `Couldn’t set it: ${esc(error.message)}` : 'Password set. Use it to sign in on your other devices.')
+  }
+  const email = val('acct-email'), pass = val('acct-pass')
+  if (!/^\S+@\S+\.\S+$/.test(email)) return say('Enter your email first.')
+  if (t.id === 'send-link') {
+    const { error } = await sendLink(email)
+    return say(error ? `Couldn’t send the link: ${esc(error.message)}` : `Check <b>${esc(email)}</b> and tap the link to sign in.`)
+  }
+  if (pass.length < 6) return say('Passwords are at least 6 characters.')
+  t.disabled = true
+  const { data: r, error } = await (t.id === 'sign-up' ? signUp(email, pass) : signIn(email, pass))
+  t.disabled = false
+  if (error) return say(/invalid login/i.test(error.message) ? 'That email and password don’t match. New here? Press Create account.' : esc(error.message))
+  if (!r.session) say(`Check <b>${esc(email)}</b> to confirm your account, then sign in.`)
 })
 showAccount('off')
 const sync = startSync(() => data, d => {

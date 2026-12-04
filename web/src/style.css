@@ -453,7 +453,9 @@ details.more[open] summary { margin-bottom: 10px; }
 #account { display: grid; gap: 8px; }
 #account p { margin: 0; font-size: 13px; color: var(--muted); }
 #account b { color: var(--text); font-weight: 600; }
-#account button { justify-self: start; }
+#account > button { justify-self: start; }
+#acct-msg:empty { display: none; }
+#acct-msg { color: var(--text); }
 #cat-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 #cat-list li { display: flex; gap: 6px; align-items: center; }
 #cat-list li input:not([type=color]) { flex: 1; }

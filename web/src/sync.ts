@@ -3,6 +3,7 @@ import { createClient, type Session } from '@supabase/supabase-js'
 // Publishable key: safe in the browser, row level security guards the data.
 const sb = createClient('https://tociqcltnftunltgbrar.supabase.co', 'sb_publishable_NgZSoQf1KmZMky-mAA8YiQ_VGjVHPy_')
 
+const LINKED = 'fengshui:linked-user'
 export let session: Session | null = null
 export type Status = 'off' | 'syncing' | 'synced' | 'error'
 
@@ -19,8 +20,13 @@ export function startSync<T extends { updated?: number }>(
     const { data: row, error } = await sb.from('calendars').select('data, updated_at').maybeSingle()
     if (error) return status('error', session.user.email)
     const local = get()
-    if (row && Date.parse(row.updated_at) > (local.updated ?? 0)) replace({ ...row.data, updated: Date.parse(row.updated_at) })
-    else if (!row || (local.updated ?? 0) > Date.parse(row.updated_at)) return push()
+    // First sync for this account on this device: the account's calendar wins, so a fresh
+    // device never overwrites it with its starter data. After that, newest change wins.
+    const first = localStorage.getItem(LINKED) !== session.user.id
+    localStorage.setItem(LINKED, session.user.id)
+    const remote = row ? Date.parse(row.updated_at) : 0
+    if (row && (first || remote > (local.updated ?? 0))) replace({ ...row.data, updated: remote })
+    else if (!row || (local.updated ?? 0) > remote) return push()
     status('synced', session.user.email)
   }
   const push = async () => {
@@ -37,6 +43,7 @@ export function startSync<T extends { updated?: number }>(
   })
   addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pull() })
   addEventListener('online', pull)
+  setInterval(() => { if (document.visibilityState === 'visible') pull() }, 30_000) // pick up other devices' changes
   return { changed: () => { clearTimeout(timer); timer = window.setTimeout(push, 800) } }
 }
 

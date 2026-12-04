@@ -793,6 +793,7 @@ acct.addEventListener('click', async e => {
     const pass = val('acct-new-pass')
     if (pass.length < 6) return say('Use at least 6 characters.')
     const { error } = await setPassword(pass)
+    if (error?.name === 'AuthSessionMissingError') { shownAs = null; showAccount('off'); return say('Your sign-in on this device has expired. Sign in again.') }
     return say(error ? `Couldn’t set it: ${esc(error.message)}` : 'Password set. Use it to sign in on your other devices.')
   }
   const email = val('acct-email'), pass = val('acct-pass')

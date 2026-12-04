@@ -39,6 +39,7 @@ export function startSync<T extends { updated?: number }>(
   sb.auth.onAuthStateChange((_e, s) => {
     const was = session?.user.id
     session = s
+    if (!s) status('off')
     if (s?.user.id !== was) setTimeout(pull) // outside the auth callback, per supabase-js docs
   })
   addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pull() })
@@ -51,7 +52,7 @@ export function startSync<T extends { updated?: number }>(
       clearTimeout(timer)
       await push()
       localStorage.removeItem(LINKED)
-      await sb.auth.signOut()
+      await sb.auth.signOut({ scope: 'local' }) // this device only; the default signs out every device
     },
   }
 }
@@ -60,4 +61,9 @@ const back = () => location.origin + location.pathname
 export const sendLink = (email: string) => sb.auth.signInWithOtp({ email, options: { emailRedirectTo: back() } })
 export const signIn = (email: string, password: string) => sb.auth.signInWithPassword({ email, password })
 export const signUp = (email: string, password: string) => sb.auth.signUp({ email, password, options: { emailRedirectTo: back() } })
-export const setPassword = (password: string) => sb.auth.updateUser({ password })
+export async function setPassword(password: string) {
+  const r = await sb.auth.updateUser({ password })
+  // A sign-in that expired elsewhere: drop it here too so the sign-in form comes back.
+  if (r.error?.name === 'AuthSessionMissingError') await sb.auth.signOut({ scope: 'local' })
+  return r
+}

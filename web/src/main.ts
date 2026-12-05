@@ -2,7 +2,10 @@ import '@fontsource-variable/plus-jakarta-sans'
 import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/bricolage-grotesque/opsz.css' // optical sizes: tighter, punchier cuts at heading sizes
 import { animate, stagger } from 'motion'
+import Lenis from 'lenis'
+import 'lenis/dist/lenis.css'
 import { calm, exit, fluid, tactile } from './motion.ts'
+import { burst, kinetic, liquidInk, morphClose, morphOpen, morphReset, startPointerFx } from './kinetic.ts'
 import './style.css'
 import tokens from '../../shared/tokens.json'
 import { delay, MIN_LENGTH, type Answer, type Mode } from './shift.ts'
@@ -77,7 +80,10 @@ function enter(dir: number) {
   if (calm.matches) return void animate(els, { opacity: [0, 1] }, { duration: 0.12 })
   if (view === 'month') {
     animate(els, { opacity: [0, 1], x: [dir * 24, 0] }, fluid)
-    return void animate('.cells > .cell', { opacity: [0, 1], y: [8, 0] }, { ...tactile, delay: stagger(0.015) })
+    const cells = [...document.querySelectorAll<HTMLElement>('.cells > .cell')]
+    // Hand the transform back to CSS afterwards: it carries the cursor tilt.
+    return void animate(cells, { opacity: [0, 1], y: [8, 0] }, { ...tactile, delay: stagger(0.015) })
+      .then(() => { for (const c of cells) c.style.transform = '' })
   }
   animate(els, { opacity: [0, 1], x: [dir * 32, 0], y: [dir ? 0 : 6, 0] }, fluid)
 }
@@ -98,27 +104,28 @@ function withFlip(fn: () => void) {
   }
 }
 
-function moveInk() {
-  const btn = $(`.views [data-view="${view}"]`)
-  const ink = $('.views-ink')
-  const to = { x: btn.offsetLeft - 3, width: btn.offsetWidth }
-  if (calm.matches || !ink.style.width) { ink.style.width = `${to.width}px`; ink.style.transform = `translateX(${to.x}px)`; return }
-  animate(ink, { x: to.x, width: to.width }, tactile)
-}
+const moveInk = () => liquidInk($('.views-ink'), $(`.views [data-view="${view}"]`), $('.views'))
 
-// Dialogs grow out of whatever opened them, so it's clear where they came from.
-function openDialog(d: HTMLDialogElement, from?: Element | null) {
-  d.returnValue = ''
-  d.showModal()
-  if (calm.matches) return
-  const a = from?.getBoundingClientRect(), b = d.getBoundingClientRect()
-  const dx = a ? (a.left + a.width / 2 - (b.left + b.width / 2)) * 0.5 : 0
-  const dy = a ? (a.top + a.height / 2 - (b.top + b.height / 2)) * 0.5 : 8
-  animate(d, { opacity: [0, 1], scale: [a ? 0.86 : 0.96, 1], x: [dx, 0], y: [dy, 0] }, fluid)
+// Dialogs morph out of the exact card that opened them and back into it when they close.
+// The card is looked up again on close, since the calendar may have re-rendered meanwhile.
+const origins = new WeakMap<HTMLElement, string | null>()
+function originOf(from?: Element | DOMRect | null) {
+  if (!(from instanceof HTMLElement)) return null
+  const { id, edit, day } = from.dataset
+  return id || edit ? `#main .block[data-id="${id || edit}"], #main .chip-ev[data-id="${id || edit}"]` : day ? `#main .cell[data-day="${day}"]` : null
 }
-function closeDialog(d: HTMLDialogElement, value: string) {
-  if (calm.matches) return d.close(value)
-  animate(d, { opacity: 0, scale: 0.98 }, exit).then(() => { d.close(value); d.style.cssText = '' })
+function openDialog(d: HTMLDialogElement, from?: Element | DOMRect | null) {
+  d.returnValue = ''
+  morphReset(d)
+  d.showModal()
+  origins.set(d, originOf(from))
+  morphOpen(d, from)
+}
+async function closeDialog(d: HTMLDialogElement, value: string) {
+  const sel = origins.get(d)
+  await morphClose(d, sel ? document.querySelector(sel) : null)
+  d.close(value)
+  morphReset(d)
 }
 // Dialog forms and Escape close through the animation instead of snapping shut.
 for (const d of document.querySelectorAll('dialog')) {
@@ -132,8 +139,8 @@ for (const d of document.querySelectorAll('dialog')) {
 // Tactile press on everything you can press: springs down, then back on release.
 // Big surfaces (blocks, month days) give less, so they compress rather than shrink.
 document.addEventListener('pointerdown', e => {
-  const b = (e.target as HTMLElement).closest<HTMLElement>('button:not(:disabled), .task, .block, label:has(> input[type=checkbox])')
-  if (!b || calm.matches || (e.target as HTMLElement).matches('.grip, .tick')) return
+  const b = (e.target as HTMLElement).closest<HTMLElement>('button:not(:disabled):not(.cell), .task, .block, label:has(> input[type=checkbox])')
+  if (!b || calm.matches || b.matches('.lifted') || (e.target as HTMLElement).matches('.grip, .tick')) return
   animate(b, { scale: b.matches('.block, .cell') ? 0.985 : 0.96 }, tactile)
   const up = () => { animate(b, { scale: 1 }, tactile); removeEventListener('pointerup', up); removeEventListener('pointercancel', up) }
   addEventListener('pointerup', up)
@@ -187,6 +194,16 @@ let cursor = new Date()
 let miniMonth = new Date(cursor.getFullYear(), cursor.getMonth(), 1)
 let range = { from: 6, to: 23 } // hours shown on the current timeline
 let armed: string | null = null // task picked up by tap, waiting to be placed
+let navDir = 0 // direction of the current move through time, for the header roll
+
+// Weighted, inertial scrolling for the timeline and the task list. Touch keeps the phone's own
+// momentum. The hour labels lean with scroll speed, so fast scrolling has a feel to it.
+const lenis = new Lenis({ wrapper: $('#main'), content: $('#main'), autoRaf: true, lerp: 0.12 })
+const poolLenis = new Lenis({ wrapper: $('#pool'), content: $('#pool'), autoRaf: true, lerp: 0.12 })
+lenis.on('scroll', ({ velocity }: Lenis) => {
+  const g = document.querySelector<HTMLElement>('#main .gutter')
+  if (g && !calm.matches) g.style.transform = velocity ? `skewY(${Math.max(-4, Math.min(4, velocity * 0.12)).toFixed(2)}deg)` : ''
+})
 let draft = { dur: 30, cat: data.cats[0]?.id ?? 'routine' } // quick-add chips
 
 // ---------- theme ----------
@@ -208,10 +225,12 @@ function render() {
     view === 'day' ? timeline([cursor]) :
     view === 'week' ? timeline(Array.from({ length: 7 }, (_, i) => addDays(weekStart(cursor), i))) :
     view === 'month' ? month() : year()
+  lenis?.resize()
   renderHeader()
   renderDock()
   renderPool()
   renderRail()
+  poolLenis.resize()
 }
 
 function renderHeader() {
@@ -222,7 +241,11 @@ function renderHeader() {
     view === 'week' ? [`W${weekNo(ws)}`, iso(ws) === iso(weekStart(new Date())) ? 'This week' : `Week of ${opt({ day: 'numeric', month: 'short' }, ws)}`, opt({ month: 'long', year: 'numeric' }, we)] :
     view === 'month' ? [opt({ month: 'short' }), opt({ month: 'long' }), String(cursor.getFullYear())] :
     [String(cursor.getFullYear()).slice(2), String(cursor.getFullYear()), `${data.blocks.filter(b => b.date.startsWith(`${cursor.getFullYear()}-`)).length} planned`]
-  $('#title').innerHTML = `<span class="num">${num}</span><span class="sub"><b>${top}</b><span>${sub}</span></span>`
+  const title = $('#title')
+  if (!title.firstChild) title.innerHTML = '<span class="num"></span><span class="sub"><b></b><span></span></span>'
+  kinetic(title.querySelector('.num')!, num, navDir)
+  kinetic(title.querySelector('.sub b')!, top, navDir)
+  kinetic(title.querySelector('.sub > span')!, sub, navDir)
   document.querySelectorAll<HTMLElement>('[data-view]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === view)))
   $('#pool-toggle').textContent = `Tasks ${data.tasks.filter(t => !t.done).length}`
   moveInk()
@@ -412,11 +435,11 @@ function catOptions(selected?: string) {
 }
 
 function focusNow() {
-  if (view !== 'day' && view !== 'week') return $('#main').scrollTo(0, 0)
+  if (view !== 'day' && view !== 'week') return lenis.scrollTo(0, { immediate: true, force: true })
   const today = iso(new Date())
   const inView = view === 'day' ? iso(cursor) === today : iso(weekStart(cursor)) === iso(weekStart(new Date()))
   const m = inView ? nowMin() : data.settings.dayStart * 60
-  $('#main').scrollTop = Math.max(0, px(m - range.from * 60) - 160)
+  lenis.scrollTo(Math.max(0, px(m - range.from * 60) - 160), { immediate: true, force: true })
 }
 
 // ---------- actions ----------
@@ -507,7 +530,7 @@ const edForm = editor.querySelector('form')!
 const field = (n: string) => edForm.elements.namedItem(n) as HTMLInputElement
 let editing: Block | null = null
 
-function openEditor(b: Block, from?: Element | null) {
+function openEditor(b: Block, from?: Element | DOMRect | null) {
   editing = b
   const isNew = !data.blocks.includes(b)
   $('#ed-heading').textContent = isNew ? 'New block' : 'Edit block'
@@ -608,7 +631,20 @@ function n0(el: HTMLElement) {
 
 // ---------- day popover (month view) ----------
 const dayPop = $('#day-pop')
-let popDate = ''
+let popDate = '', popFrom: HTMLElement | null = null
+// Closing (Escape, a click outside, Open day) shrinks a copy of the popover back into its day.
+dayPop.addEventListener('beforetoggle', e => {
+  if ((e as ToggleEvent).newState !== 'closed') return
+  const copy = dayPop.cloneNode(true) as HTMLElement
+  copy.removeAttribute('id')
+  copy.removeAttribute('popover')
+  copy.inert = true
+  const r = dayPop.getBoundingClientRect()
+  Object.assign(copy.style, { position: 'fixed', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, zIndex: '50' })
+  document.body.append(copy)
+  const back = popFrom?.dataset.day ? document.querySelector(`#main .cell[data-day="${popFrom.dataset.day}"]`) : null
+  morphClose(copy, back).then(() => copy.remove())
+})
 function renderDayPop() {
   const d = parse(popDate)
   const bs = blocksOn(popDate)
@@ -632,8 +668,9 @@ function openDay(cell: HTMLElement, date: string) {
   const a = cell.getBoundingClientRect(), w = dayPop.offsetWidth, h = dayPop.offsetHeight
   const left = Math.min(Math.max(8, a.right + 8 + w > innerWidth ? a.left - w - 8 : a.right + 8), innerWidth - w - 8)
   const top = Math.min(Math.max(8, a.top), innerHeight - h - 8)
-  Object.assign(dayPop.style, { left: `${left}px`, top: `${top}px`, transformOrigin: `${a.left + a.width / 2 - left}px ${a.top + a.height / 2 - top}px` })
-  if (!calm.matches) animate(dayPop, { opacity: [0, 1], scale: [0.6, 1] }, fluid)
+  Object.assign(dayPop.style, { left: `${left}px`, top: `${top}px` })
+  popFrom = cell
+  morphOpen(dayPop, cell)
   ;(dayPop.querySelector('input[name=title]') as HTMLInputElement).focus({ preventScroll: true })
 }
 dayPop.addEventListener('submit', e => {
@@ -668,13 +705,19 @@ document.addEventListener('click', e => {
     leave(dir)
     fn()
     miniMonth = new Date(cursor.getFullYear(), cursor.getMonth(), 1)
+    navDir = dir
     render()
+    navDir = 0
     focusNow()
     enter(dir)
   }
   const el = t.closest<HTMLElement>('[data-view],[data-nav],[data-goto],[data-day],[data-edit],[data-month],[data-mini],[data-filter],[data-late],[data-act],#settings-open,#settings-open-sm,#pool-toggle,#rail-toggle')
   if (el?.dataset.day) return openDay(el, el.dataset.day)
-  if (el?.dataset.edit) { const b = find(el.dataset.edit); dayPop.hidePopover(); return openEditor(b, el) }
+  if (el?.dataset.edit) {
+    const b = find(el.dataset.edit), from = el.getBoundingClientRect() // measured before the popover goes
+    dayPop.hidePopover()
+    return openEditor(b, from)
+  }
   if (el?.dataset.view) return go(() => { view = el.dataset.view as View })
   if (el?.dataset.nav) return go(() => {
     const n = +el.dataset.nav!
@@ -748,12 +791,14 @@ document.addEventListener('change', e => {
   if (li && t.type === 'checkbox') { data.tasks.find(x => x.id === li.dataset.task)!.done = t.checked; commit(); ticked(`[data-task="${li.dataset.task}"]`, '.t-title', t.checked) }
 })
 
-// Ticking something off: the box pops and a line draws through the title.
-function ticked(row: string, text: string, done: boolean) {
-  if (calm.matches) return
-  const box = document.querySelector(`${row} input[type=checkbox]`), label = document.querySelector(`${row} ${text}`)
-  if (box) animate(box, { scale: [0.6, 1] }, tactile)
-  if (label && done) animate(label, { backgroundSize: ['0% 1.5px', '100% 1.5px'] }, { duration: 0.32, ease: [0.22, 1, 0.36, 1] })
+// Ticking something off: the box bounces, sparks fly in the plan's colour, the card settles and
+// a line draws through the title.
+function ticked(row: string, _text: string, done: boolean) {
+  const el = document.querySelector<HTMLElement>(row)
+  const box = el?.querySelector('input[type=checkbox]')
+  if (!el || !box) return
+  if (done) el.classList.add('ticked')
+  if (done) burst(box, getComputedStyle(el).getPropertyValue('--c').trim() || 'var(--accent)', el)
 }
 
 // Desktop: drag tasks from the backlog onto the timeline, with a live landing preview.
@@ -790,7 +835,14 @@ main.addEventListener('pointerdown', e => {
   const el = t.closest<HTMLElement>('.block')
   if (!el || t.matches('.tick') || e.button > 0) return
   const d = drag = { el, b: find(el.dataset.id!), resize: t.matches('.grip'), x0: e.clientX, y0: e.clientY, active: e.pointerType !== 'touch', moved: false, timer: 0 }
-  const activate = () => { d.active = true; el.setPointerCapture(e.pointerId); el.classList.add('lifted') }
+  const activate = () => {
+    d.active = true
+    el.setPointerCapture(e.pointerId)
+    el.classList.add('lifted')
+    lenis.stop()
+    // Picked up: the card tips and rises off the grid.
+    if (!d.resize && !calm.matches) animate(el, { rotate: 3, scale: 1.04 }, tactile)
+  }
   if (d.active) activate(); else d.timer = window.setTimeout(activate, 280)
 })
 
@@ -819,8 +871,30 @@ main.addEventListener('pointermove', e => {
   drag.moved = true
   const dm = snap(dy / HOUR * 60)
   if (drag.resize) drag.el.style.height = `${px(Math.max(drag.b.end - drag.b.start + dm, MIN_LENGTH))}px`
-  else drag.el.style.translate = `${view === 'week' ? dx : 0}px ${px(dm)}px`
+  else {
+    drag.el.style.translate = `${view === 'week' ? dx : 0}px ${px(dm)}px`
+    // Flexible plans in the way slide down to make room, live, as you hover a new time.
+    const ahead = view === 'week' && Math.abs(dx) > drag.el.offsetWidth / 2 ? new Map<string, number>() : parting(drag.b, drag.b.start + dm, drag.b.end + dm)
+    for (const n of document.querySelectorAll<HTMLElement>('#main .block:not(.lifted)')) {
+      const by = ahead.get(n.dataset.id!)
+      n.style.translate = by ? `0 ${px(by)}px` : ''
+    }
+  }
 })
+
+// Which flexible plans a block dropped at start–end would push, and by how much. Fixed and
+// ask-first plans hold their ground, and the push stops at the first gap.
+function parting(b: Block, start: number, end: number) {
+  const push = new Map<string, number>()
+  let edge = end
+  for (const x of data.blocks.filter(x => x.date === b.date && x !== b && !x.skipped && x.start >= start).sort((p, q) => p.start - q.start)) {
+    if (x.start >= edge || x.mode !== 'shift') break
+    const by = edge - x.start
+    push.set(x.id, by)
+    edge = x.end + by
+  }
+  return push
+}
 main.addEventListener('pointerleave', () => { ghost(null); slotHint(null) })
 
 main.addEventListener('pointerup', e => {
@@ -828,6 +902,7 @@ main.addEventListener('pointerup', e => {
   drag = null
   if (!d) return
   clearTimeout(d.timer)
+  lenis.start()
   if (!d.moved) { d.el.classList.remove('lifted'); if (!(e.target as HTMLElement).matches('.tick')) openEditor(d.b, d.el); return }
   const dm = snap((e.clientY - d.y0) / HOUR * 60)
   if (d.resize) {
@@ -836,16 +911,21 @@ main.addEventListener('pointerup', e => {
     d.b.end = end
   } else {
     const shift = Math.max(-d.b.start, dm)
+    const col = document.elementsFromPoint(e.clientX, e.clientY).find(x => x.matches('.col')) as HTMLElement | undefined
+    // Same day: the plans that parted while you hovered stay parted.
+    if (!col || col.dataset.date === d.b.date) for (const [id, by] of parting(d.b, d.b.start + shift, d.b.end + shift)) { const x = find(id); x.start += by; x.end += by }
     d.b.start += shift
     d.b.end += shift
-    const col = document.elementsFromPoint(e.clientX, e.clientY).find(x => x.matches('.col')) as HTMLElement | undefined
     if (col) d.b.date = col.dataset.date!
   }
   save()
   render()
+  // Set down: the card settles flat into its new slot.
+  const landed = document.querySelector(`#main .block[data-id="${d.b.id}"]`)
+  if (landed && !calm.matches && !d.resize) animate(landed, { rotate: [3, 0], scale: [1.04, 1] }, tactile)
 })
 
-main.addEventListener('pointercancel', () => { if (drag) { clearTimeout(drag.timer); drag = null; render() } })
+main.addEventListener('pointercancel', () => { if (drag) { clearTimeout(drag.timer); drag = null; lenis.start(); render() } })
 document.addEventListener('touchmove', e => { if (drag?.active) e.preventDefault() }, { passive: false })
 main.addEventListener('contextmenu', e => { if ((e.target as HTMLElement).closest('.block')) e.preventDefault() })
 addEventListener('resize', moveInk)
@@ -929,6 +1009,7 @@ const sync = startSync(() => data, d => {
 }, showAccount)
 
 // ---------- boot ----------
+startPointerFx(() => !!drag?.active)
 applyTheme()
 render()
 focusNow()

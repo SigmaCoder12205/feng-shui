@@ -198,8 +198,8 @@ let navDir = 0 // direction of the current move through time, for the header rol
 
 // Weighted, inertial scrolling for the timeline and the task list. Touch keeps the phone's own
 // momentum. The hour labels lean with scroll speed, so fast scrolling has a feel to it.
-const lenis = new Lenis({ wrapper: $('#main'), content: $('#main'), autoRaf: true, lerp: 0.12 })
-const poolLenis = new Lenis({ wrapper: $('#pool'), content: $('#pool'), autoRaf: true, lerp: 0.12 })
+const lenis = new Lenis({ wrapper: $('#main'), content: $('#main'), autoRaf: true, lerp: 0.12, smoothWheel: !calm.matches })
+const poolLenis = new Lenis({ wrapper: $('#pool'), content: $('#pool'), autoRaf: true, lerp: 0.12, smoothWheel: !calm.matches })
 lenis.on('scroll', ({ velocity }: Lenis) => {
   const g = document.querySelector<HTMLElement>('#main .gutter')
   if (g && !calm.matches) g.style.transform = velocity ? `skewY(${Math.max(-4, Math.min(4, velocity * 0.12)).toFixed(2)}deg)` : ''

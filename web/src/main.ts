@@ -762,8 +762,10 @@ function showAccount(s: Status, email?: string) {
     shownAs = email
     acct.innerHTML = email
       ? `<p>Signed in as <b>${esc(email)}</b>. <span id="acct-status"></span></p>
-         <div class="row"><input type="password" id="acct-new-pass" placeholder="New password" aria-label="New password" autocomplete="new-password" minlength="6"><button type="button" id="set-pass">Set password</button></div>
          <p id="acct-msg"></p>
+         <details class="more"><summary>Change password</summary>
+           <div class="row"><input type="password" id="acct-new-pass" placeholder="New password" aria-label="New password" autocomplete="new-password" minlength="6"><button type="button" id="set-pass">Save password</button></div>
+         </details>
          <button type="button" id="sign-out">Sign out</button>`
       : `<p>Sign in to keep your calendar on all your devices.</p>
          <input type="email" id="acct-email" placeholder="Email" aria-label="Email" autocomplete="email">

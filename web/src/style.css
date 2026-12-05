@@ -199,11 +199,11 @@ body.dragging-task .col:hover { background: rgb(255 255 255 / .015); }
     linear-gradient(180deg, color-mix(in oklab, var(--c) 15%, transparent), color-mix(in oklab, var(--c) 4%, transparent)),
     var(--surface);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / .06), inset 0 0 0 1px color-mix(in oklab, var(--c) 20%, transparent);
-  transition: box-shadow .2s ease;
+  transition: box-shadow .2s ease, translate .3s cubic-bezier(.22, 1, .36, 1);
 }
 .b-body::before { content: ""; position: absolute; left: 6px; top: 8px; bottom: 8px; width: 3px; border-radius: 3px; background: var(--c); box-shadow: 0 0 10px color-mix(in oklab, var(--c) 70%, transparent); }
 @media (hover: hover) and (pointer: fine) {
-  .block:hover .b-body { box-shadow: inset 0 1px 0 rgb(255 255 255 / .08), inset 0 0 0 1px color-mix(in oklab, var(--c) 45%, transparent), 0 8px 24px -12px color-mix(in oklab, var(--c) 60%, transparent); }
+  .block:hover .b-body { translate: 0 -1px; box-shadow: inset 0 1px 0 rgb(255 255 255 / .08), inset 0 0 0 1px color-mix(in oklab, var(--c) 45%, transparent), 0 8px 24px -12px color-mix(in oklab, var(--c) 60%, transparent); }
 }
 .b-body > * { flex-shrink: 0; } /* clip at the bottom, never squash the time row */
 .b-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -263,7 +263,9 @@ body.dragging-task .col:hover { background: rgb(255 255 255 / .015); }
 .block.tbd strong { color: color-mix(in oklab, var(--text) 85%, transparent); }
 
 .block.done { opacity: .5; }
-.block.done strong, .block.skipped strong { text-decoration: line-through; text-decoration-color: rgb(255 255 255 / .4); }
+.b-body strong, .t-title { background: linear-gradient(rgb(255 255 255 / .55), rgb(255 255 255 / .55)) 0 55% / 0% 1.5px no-repeat; }
+/* the strike is a drawn line, so ticking something off can draw it in */
+.block.done strong, .block.skipped strong, .task.done .t-title { background-size: 100% 1.5px; }
 .block.skipped { opacity: .3; filter: grayscale(.7); }
 
 .pin { position: absolute; right: 12px; bottom: 9px; width: 12px; height: 12px; color: color-mix(in oklab, var(--c) 70%, var(--text)); }
@@ -323,7 +325,12 @@ body.dragging-task .col:hover { background: rgb(255 255 255 / .015); }
   display: flex; flex-direction: column; align-items: stretch; gap: 4px;
   background: var(--surface); box-shadow: var(--control);
 }
-.cell:hover:not(:disabled) { background: var(--raised); }
+.cell:hover:not(:disabled) { background: var(--raised); box-shadow: var(--catch), 0 0 0 1px var(--hair-2); }
+.cell { position: relative; isolation: isolate; }
+/* a soft light follows the cursor across the month */
+.cell::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity .2s ease;
+  background: radial-gradient(160px circle at var(--mx, 50%) var(--my, 50%), color-mix(in oklab, var(--accent) 9%, transparent), transparent 70%); }
+@media (hover: hover) and (pointer: fine) { .cell:hover::before { opacity: 1; } }
 .cell b { align-self: flex-start; display: grid; place-items: center; min-width: 26px; height: 26px; padding: 0 5px; margin: -2px 0 2px -2px; border-radius: 8px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
 .cell.out { background: transparent; box-shadow: none; }
 .cell.out b { color: var(--faint); opacity: .6; }
@@ -395,7 +402,7 @@ body.dragging-task .col:hover { background: rgb(255 255 255 / .015); }
 .task::before { content: ""; position: absolute; left: 4px; top: 12px; bottom: 12px; width: 3px; border-radius: 3px; background: var(--c); }
 @media (hover: hover) and (pointer: fine) { .task:hover { background: var(--raised); } }
 .task.armed { background: color-mix(in oklab, var(--accent) 9%, var(--raised)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 60%, transparent); }
-.task.done .t-title { color: var(--faint); text-decoration: line-through; }
+.task.done .t-title { color: var(--faint); }
 .t-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; }
 .t-dur { font-size: 11.5px; color: var(--muted); }
 .t-del { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; background: none; box-shadow: none; color: var(--faint); opacity: 0; }
@@ -430,7 +437,35 @@ dialog {
   background: var(--surface); color: var(--text);
   box-shadow: var(--catch), 0 0 0 1px var(--hair-2), 0 32px 80px -16px rgb(0 0 0 / .85);
 }
-dialog::backdrop { background: rgb(0 0 0 / .55); backdrop-filter: blur(4px); }
+dialog::backdrop { background: rgb(0 0 0 / .55); backdrop-filter: blur(6px); }
+dialog[open]::backdrop { animation: backdrop-in .22s ease-out; }
+@keyframes backdrop-in { from { opacity: 0; } }
+
+/* the view you just left, sliding out over the new one */
+.leaving { position: absolute; z-index: 2; overflow: hidden; pointer-events: none; }
+
+/* ---------- day popover (month view) ---------- */
+#day-pop {
+  position: fixed; inset: auto; margin: 0; width: min(320px, calc(100vw - 16px)); padding: 14px;
+  border: 0; border-radius: 16px; background: var(--surface); color: var(--text);
+  box-shadow: var(--catch), 0 0 0 1px var(--hair-2), 0 24px 60px -12px rgb(0 0 0 / .8);
+}
+#day-pop header { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+#day-pop header b { font-family: var(--display); font-size: 18px; font-weight: 700; letter-spacing: -.02em; }
+#day-pop header span { color: var(--muted); font-size: 13px; }
+#day-pop header .link { margin-left: auto; }
+#day-pop ul { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 2px; max-height: 240px; overflow: auto; }
+#day-pop li button { display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 10px; background: none; box-shadow: none; text-align: left; }
+#day-pop li button:hover:not(:disabled) { background: var(--raised); }
+#day-pop li i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); flex: none; box-shadow: 0 0 8px color-mix(in oklab, var(--c) 60%, transparent); }
+#day-pop li .b-time { color: var(--muted); flex: none; }
+#day-pop li .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#day-pop li .done .t { color: var(--faint); text-decoration: line-through; }
+#day-pop .empty { margin: 0 0 10px; }
+#pop-add { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; }
+#pop-add input { height: 36px; min-width: 0; }
+#pop-add input[type=time] { width: 112px; padding: 0 8px; }
+#pop-add .send { width: 36px; height: 36px; margin: 0; }
 dialog h2 { margin: 0 0 4px; font-size: 22px; font-weight: 700; }
 dialog h3 { margin: 12px 0 0; font-size: 13px; font-weight: 650; }
 dialog form { display: grid; gap: 12px; }
@@ -498,6 +533,8 @@ details.more[open] summary { margin-bottom: 10px; }
   }
   body.pool-open #pool { translate: 0 0; }
   .t-del { opacity: 1; width: 32px; height: 32px; }
+  #day-pop { width: calc(100vw - 16px); }
+  #pop-add input[type=time] { width: 136px; }
   #dock { left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); translate: none; max-width: none; flex-wrap: wrap; row-gap: 4px; padding: 8px; }
   .dock-text { flex: 1 1 100%; padding: 2px 6px 4px; }
   #dock > .sep { display: none; }

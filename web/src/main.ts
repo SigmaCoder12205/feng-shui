@@ -1,7 +1,8 @@
 import '@fontsource-variable/plus-jakarta-sans'
 import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/bricolage-grotesque/opsz.css' // optical sizes: tighter, punchier cuts at heading sizes
-import { animate } from 'motion'
+import { animate, stagger } from 'motion'
+import { calm, exit, fluid, tactile } from './motion.ts'
 import './style.css'
 import tokens from '../../shared/tokens.json'
 import { delay, MIN_LENGTH, type Answer, type Mode } from './shift.ts'
@@ -54,28 +55,46 @@ const MODE_HINT: Record<Mode, string> = {
 }
 
 // ---------- motion ----------
-const calm = matchMedia('(prefers-reduced-motion: reduce)')
-const spring = { type: 'spring', stiffness: 520, damping: 42, mass: 0.9 } as const
-const snappy = { type: 'spring', stiffness: 700, damping: 32 } as const
+// The view you're leaving slides out the way you came from, as a frozen copy laid over the
+// new one. Nothing waits on it: the new view is live and clickable straight away.
+function leave(dir: number) {
+  document.querySelector('.leaving')?.remove()
+  if (calm.matches) return
+  const main = $('#main')
+  const old = main.cloneNode(true) as HTMLElement
+  old.removeAttribute('id')
+  old.classList.add('leaving')
+  old.inert = true
+  Object.assign(old.style, { top: `${main.offsetTop}px`, left: `${main.offsetLeft}px`, width: `${main.offsetWidth}px`, height: `${main.offsetHeight}px` })
+  main.after(old)
+  old.scrollTop = main.scrollTop
+  animate(old, { opacity: 0, x: -dir * 32 }, exit).then(() => old.remove())
+}
 
-// New view content arrives from the direction you moved; a plain view switch just settles in.
+// New view content arrives from the direction you moved; a month ripples in cell by cell.
 function enter(dir: number) {
   const els = [...$('#main').children] as HTMLElement[]
   if (calm.matches) return void animate(els, { opacity: [0, 1] }, { duration: 0.12 })
-  animate(els, { opacity: [0, 1], x: [dir * 28, 0], y: [dir ? 0 : 6, 0] }, spring)
+  if (view === 'month') {
+    animate(els, { opacity: [0, 1], x: [dir * 24, 0] }, fluid)
+    return void animate('.cells > .cell', { opacity: [0, 1], y: [8, 0] }, { ...tactile, delay: stagger(0.015) })
+  }
+  animate(els, { opacity: [0, 1], x: [dir * 32, 0], y: [dir ? 0 : 6, 0] }, fluid)
 }
 
-// FLIP: blocks that moved (running late, start next, drag) glide to their new place instead of jumping.
+// FLIP: blocks that moved (running late, start next, drag, a filter) glide to their new place
+// instead of jumping, and ones that just appeared grow in.
+const FLIPPED = '.block[data-id], .chip-ev[data-id]'
 function withFlip(fn: () => void) {
-  const before = new Map([...document.querySelectorAll<HTMLElement>('.block')].map(el => [el.dataset.id!, el.getBoundingClientRect()]))
+  const before = new Map([...document.querySelectorAll<HTMLElement>(FLIPPED)].map(el => [el.dataset.id!, el.getBoundingClientRect()]))
   fn()
   if (calm.matches) return
-  for (const el of document.querySelectorAll<HTMLElement>('.block')) {
+  for (const el of document.querySelectorAll<HTMLElement>(FLIPPED)) {
     const a = before.get(el.dataset.id!)
-    if (!a) continue
+    if (!a) { if (before.size) animate(el, { opacity: [0, 1], scale: [0.94, 1] }, tactile); continue }
     const b = el.getBoundingClientRect()
     const dx = a.left - b.left, dy = a.top - b.top
-    if (Math.abs(dx) + Math.abs(dy) > 1) animate(el, { x: [dx, 0], y: [dy, 0] }, spring)
+    if (Math.abs(dx) + Math.abs(dy) > 1) animate(el, { x: [dx, 0], y: [dy, 0] }, fluid)
   }
 }
 
@@ -84,17 +103,22 @@ function moveInk() {
   const ink = $('.views-ink')
   const to = { x: btn.offsetLeft - 3, width: btn.offsetWidth }
   if (calm.matches || !ink.style.width) { ink.style.width = `${to.width}px`; ink.style.transform = `translateX(${to.x}px)`; return }
-  animate(ink, { x: to.x, width: to.width }, { type: 'spring', stiffness: 480, damping: 34 })
+  animate(ink, { x: to.x, width: to.width }, tactile)
 }
 
-function openDialog(d: HTMLDialogElement) {
+// Dialogs grow out of whatever opened them, so it's clear where they came from.
+function openDialog(d: HTMLDialogElement, from?: Element | null) {
   d.returnValue = ''
   d.showModal()
-  if (!calm.matches) animate(d, { opacity: [0, 1], scale: [0.96, 1], y: [8, 0] }, { type: 'spring', stiffness: 600, damping: 38 })
+  if (calm.matches) return
+  const a = from?.getBoundingClientRect(), b = d.getBoundingClientRect()
+  const dx = a ? (a.left + a.width / 2 - (b.left + b.width / 2)) * 0.5 : 0
+  const dy = a ? (a.top + a.height / 2 - (b.top + b.height / 2)) * 0.5 : 8
+  animate(d, { opacity: [0, 1], scale: [a ? 0.86 : 0.96, 1], x: [dx, 0], y: [dy, 0] }, fluid)
 }
 function closeDialog(d: HTMLDialogElement, value: string) {
   if (calm.matches) return d.close(value)
-  animate(d, { opacity: 0, scale: 0.98 }, { duration: 0.12, ease: [0.4, 0, 1, 1] }).then(() => { d.close(value); d.style.cssText = '' })
+  animate(d, { opacity: 0, scale: 0.98 }, exit).then(() => { d.close(value); d.style.cssText = '' })
 }
 // Dialog forms and Escape close through the animation instead of snapping shut.
 for (const d of document.querySelectorAll('dialog')) {
@@ -105,12 +129,13 @@ for (const d of document.querySelectorAll('dialog')) {
   d.addEventListener('cancel', e => { e.preventDefault(); closeDialog(d, '') })
 }
 
-// Tactile press on every button: springs down on press, back on release.
+// Tactile press on everything you can press: springs down, then back on release.
+// Big surfaces (blocks, month days) give less, so they compress rather than shrink.
 document.addEventListener('pointerdown', e => {
-  const b = (e.target as HTMLElement).closest<HTMLElement>('button:not(:disabled), .task')
-  if (!b || calm.matches) return
-  animate(b, { scale: 0.95 }, snappy)
-  const up = () => { animate(b, { scale: 1 }, snappy); removeEventListener('pointerup', up); removeEventListener('pointercancel', up) }
+  const b = (e.target as HTMLElement).closest<HTMLElement>('button:not(:disabled), .task, .block, label:has(> input[type=checkbox])')
+  if (!b || calm.matches || (e.target as HTMLElement).matches('.grip, .tick')) return
+  animate(b, { scale: b.matches('.block, .cell') ? 0.985 : 0.96 }, tactile)
+  const up = () => { animate(b, { scale: 1 }, tactile); removeEventListener('pointerup', up); removeEventListener('pointercancel', up) }
   addEventListener('pointerup', up)
   addEventListener('pointercancel', up)
 })
@@ -252,7 +277,7 @@ function column(date: string, bs: Block[], isToday: boolean) {
         size === 'compact' ? (len < 45 ? `<div class="b-row">${tick}${title}${status}${time}</div>` : `<div class="b-row">${tick}${title}${status}</div>${time}`) :
         `<div class="b-row">${tick}${title}${status}<span class="badge">${span(len)}</span></div>${time}
          ${len < 75 ? '' : `<div class="b-foot">${b.note && len >= 105 ? `<p class="note">${esc(b.note)}</p>` : ''}<span class="meta"><span class="mode m-${b.mode}" title="${MODE_HINT[b.mode]}">${MODE_LABEL[b.mode]}</span>${esc(cat(b.cat).name)}</span></div>`}`
-      return `<div class="${cls}" data-id="${b.id}" title="${esc(b.title) || 'Open time'}, ${MODE_LABEL[b.mode].toLowerCase()}. Click to edit, drag to move." style="--c:${cat(b.cat).color};--p:${prog}%;top:${px(b.start - base)}px;height:${px(len)}px;left:${p.lane / p.of * 100}%;width:${100 / p.of}%">
+      return `<div class="${cls}" data-id="${b.id}" data-cat="${b.cat}" title="${esc(b.title) || 'Open time'}, ${MODE_LABEL[b.mode].toLowerCase()}. Click to edit, drag to move." style="--c:${cat(b.cat).color};--p:${prog}%;top:${px(b.start - base)}px;height:${px(len)}px;left:${p.lane / p.of * 100}%;width:${100 / p.of}%">
         <div class="b-body">${body}</div>
         ${b.mode === 'pinned' && (size !== 'rich' || len < 75) ? PIN : ''}
         <i class="grip" aria-hidden="true"></i>
@@ -291,9 +316,9 @@ function month() {
   const cells = Array.from({ length: 42 }, (_, i) => {
     const d = addDays(start, i), k = iso(d)
     const bs = blocksOn(k).filter(b => !b.skipped)
-    return `<button class="cell${d.getMonth() !== first.getMonth() ? ' out' : ''}${k === today ? ' is-today' : ''}" data-goto="${k}">
+    return `<button class="cell${d.getMonth() !== first.getMonth() ? ' out' : ''}${k === today ? ' is-today' : ''}" data-day="${k}" aria-haspopup="dialog" aria-label="${d.toDateString()}, ${bs.length} planned">
       <b>${d.getDate()}</b>
-      ${bs.slice(0, 3).map(b => `<span class="chip-ev" style="--c:${cat(b.cat).color}"><i></i>${esc(b.title) || 'Open time'}</span>`).join('')}
+      ${bs.slice(0, 3).map(b => `<span class="chip-ev" data-id="${b.id}" data-cat="${b.cat}" title="${clock(b.start)} – ${clock(b.end)}" style="--c:${cat(b.cat).color}"><i></i>${esc(b.title) || 'Open time'}</span>`).join('')}
       ${bs.length > 3 ? `<span class="more">+${bs.length - 3} more</span>` : ''}
     </button>`
   })
@@ -427,7 +452,7 @@ function placeTask(id: string, date: string, start: number) {
   save()
   render()
   const el = $(`.block[data-id="${data.blocks.at(-1)!.id}"]`)
-  if (el && !calm.matches) animate(el, { opacity: [0, 1], scale: [0.96, 1] }, spring)
+  if (el && !calm.matches) animate(el, { opacity: [0, 1], scale: [0.96, 1] }, fluid)
 }
 
 const minuteAt = (col: HTMLElement, y: number) =>
@@ -467,7 +492,7 @@ quick.addEventListener('submit', e => {
   quick.reset()
   commit()
   const li = $(`[data-task="${data.tasks.at(-1)!.id}"]`)
-  if (li && !calm.matches) animate(li, { opacity: [0, 1], y: [-6, 0] }, spring)
+  if (li && !calm.matches) animate(li, { opacity: [0, 1], y: [-6, 0] }, fluid)
 })
 $('#q-dur').addEventListener('click', () => { draft.dur = DURS[(DURS.indexOf(draft.dur) + 1) % DURS.length] ?? 30; renderChips() })
 $('#q-cat').addEventListener('click', () => {
@@ -482,7 +507,7 @@ const edForm = editor.querySelector('form')!
 const field = (n: string) => edForm.elements.namedItem(n) as HTMLInputElement
 let editing: Block | null = null
 
-function openEditor(b: Block) {
+function openEditor(b: Block, from?: Element | null) {
   editing = b
   const isNew = !data.blocks.includes(b)
   $('#ed-heading').textContent = isNew ? 'New block' : 'Edit block'
@@ -495,7 +520,7 @@ function openEditor(b: Block) {
   field('mode').value = b.mode
   field('note').value = b.note ?? ''
   for (const k of ['approx', 'tbd', 'todo', 'skipped'] as const) field(k).checked = b[k]
-  openDialog(editor)
+  openDialog(editor, from)
 }
 
 editor.addEventListener('close', () => {
@@ -573,11 +598,83 @@ stForm.addEventListener('click', e => {
   render()
 })
 
+// "Today" lands with a small bounce on today's marker, so you see where you jumped to.
+function n0(el: HTMLElement) {
+  const dir = +el.dataset.nav!
+  if (dir === 0 && !calm.matches) requestAnimationFrame(() =>
+    animate('#title .num, .is-today b, .mini-days .is-today', { scale: [0.7, 1] }, tactile))
+  return dir
+}
+
+// ---------- day popover (month view) ----------
+const dayPop = $('#day-pop')
+let popDate = ''
+function renderDayPop() {
+  const d = parse(popDate)
+  const bs = blocksOn(popDate)
+  dayPop.innerHTML = `
+    <header><b>${d.toLocaleDateString([], { weekday: 'long', day: 'numeric' })}</b><span>${d.toLocaleDateString([], { month: 'long' })}</span>
+      <button class="link" data-goto="${popDate}">Open day</button></header>
+    ${bs.length ? `<ul>${bs.map(b => `<li><button data-edit="${b.id}" style="--c:${cat(b.cat).color}" class="${b.done ? 'done' : ''}">
+      <i></i><span class="b-time">${clock(b.start)}</span><span class="t">${esc(b.title) || 'Open time'}</span></button></li>`).join('')}</ul>`
+      : '<p class="empty">Nothing planned yet.</p>'}
+    <form id="pop-add" autocomplete="off">
+      <input name="title" placeholder="Add a plan" aria-label="What" required>
+      <input name="start" type="time" value="${hhmm(bs.at(-1)?.end ?? 9 * 60)}" aria-label="Starts at">
+      <button class="send" aria-label="Add plan"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg></button>
+    </form>`
+}
+function openDay(cell: HTMLElement, date: string) {
+  popDate = date
+  renderDayPop()
+  dayPop.showPopover()
+  // Sit beside the day that opened it, kept inside the window.
+  const a = cell.getBoundingClientRect(), w = dayPop.offsetWidth, h = dayPop.offsetHeight
+  const left = Math.min(Math.max(8, a.right + 8 + w > innerWidth ? a.left - w - 8 : a.right + 8), innerWidth - w - 8)
+  const top = Math.min(Math.max(8, a.top), innerHeight - h - 8)
+  Object.assign(dayPop.style, { left: `${left}px`, top: `${top}px`, transformOrigin: `${a.left + a.width / 2 - left}px ${a.top + a.height / 2 - top}px` })
+  if (!calm.matches) animate(dayPop, { opacity: [0, 1], scale: [0.6, 1] }, fluid)
+  ;(dayPop.querySelector('input[name=title]') as HTMLInputElement).focus({ preventScroll: true })
+}
+dayPop.addEventListener('submit', e => {
+  e.preventDefault()
+  const f = e.target as HTMLFormElement
+  const title = (f.elements.namedItem('title') as HTMLInputElement).value.trim()
+  const start = fromHhmm((f.elements.namedItem('start') as HTMLInputElement).value || '09:00')
+  if (!title) return
+  data.blocks.push({ id: uid(), date: popDate, start, end: start + 60, mode: 'shift', title, cat: data.cats[0].id,
+    approx: false, tbd: false, todo: false, done: false, skipped: false })
+  commit()
+  renderDayPop()
+  const li = dayPop.querySelector(`[data-edit="${data.blocks.at(-1)!.id}"]`)
+  if (li && !calm.matches) animate(li, { opacity: [0, 1], y: [-6, 0] }, tactile)
+  ;(dayPop.querySelector('input[name=title]') as HTMLInputElement).focus()
+})
+
+// Month days light up around the cursor.
+$('#main').addEventListener('pointermove', e => {
+  const c = (e.target as HTMLElement).closest<HTMLElement>('.cell')
+  if (!c) return
+  const r = c.getBoundingClientRect()
+  c.style.setProperty('--mx', `${e.clientX - r.left}px`)
+  c.style.setProperty('--my', `${e.clientY - r.top}px`)
+})
+
 // ---------- events ----------
 document.addEventListener('click', e => {
   const t = e.target as HTMLElement
-  const go = (fn: () => void, dir = 0) => { fn(); miniMonth = new Date(cursor.getFullYear(), cursor.getMonth(), 1); render(); focusNow(); enter(dir) }
-  const el = t.closest<HTMLElement>('[data-view],[data-nav],[data-goto],[data-month],[data-mini],[data-filter],[data-late],[data-act],#settings-open,#settings-open-sm,#pool-toggle,#rail-toggle')
+  const go = (fn: () => void, dir = 0) => {
+    if (dayPop.matches(':popover-open')) dayPop.hidePopover()
+    leave(dir)
+    fn()
+    miniMonth = new Date(cursor.getFullYear(), cursor.getMonth(), 1)
+    render()
+    focusNow()
+    enter(dir)
+  }
+  const el = t.closest<HTMLElement>('[data-view],[data-nav],[data-goto],[data-day],[data-edit],[data-month],[data-mini],[data-filter],[data-late],[data-act],#settings-open,#settings-open-sm,#pool-toggle,#rail-toggle')
+  if (el?.dataset.day) return openDay(el, el.dataset.day)
+  if (el?.dataset.edit) { const b = find(el.dataset.edit); dayPop.hidePopover(); return openEditor(b, el) }
   if (el?.dataset.view) return go(() => { view = el.dataset.view as View })
   if (el?.dataset.nav) return go(() => {
     const n = +el.dataset.nav!
@@ -585,7 +682,7 @@ document.addEventListener('click', e => {
     cursor = n === 0 ? new Date() :
       view === 'day' ? addDays(d, n) : view === 'week' ? addDays(d, 7 * n) :
       view === 'month' ? new Date(d.getFullYear(), d.getMonth() + n, 1) : new Date(d.getFullYear() + n, d.getMonth(), 1)
-  }, +el.dataset.nav)
+  }, n0(el)) // "Today" bounces once it lands
   if (el?.dataset.goto) {
     const to = parse(el.dataset.goto)
     return go(() => { if (!el.closest('#rail') || view === 'year' || view === 'month') view = 'day'; cursor = to }, Math.sign(+to - +cursor))
@@ -594,9 +691,13 @@ document.addEventListener('click', e => {
   if (el?.dataset.mini) { miniMonth = new Date(miniMonth.getFullYear(), miniMonth.getMonth() + +el.dataset.mini, 1); return renderRail() }
   if (el?.dataset.filter) {
     const id = el.dataset.filter, h = new Set(data.settings.hidden ?? [])
-    if (h.has(id)) h.delete(id); else h.add(id)
+    const hiding = !h.has(id)
+    if (hiding) h.add(id); else h.delete(id)
     data.settings.hidden = [...h]
-    return commit()
+    // Hidden ones fade out first, then the rest glide into the space they left.
+    const going = hiding && !calm.matches ? [...document.querySelectorAll<HTMLElement>(`#main [data-cat="${id}"]`)] : []
+    if (!going.length) return commit()
+    return void animate(going, { opacity: 0, scale: 0.94 }, exit).then(commit)
   }
   if (el?.dataset.late) { const { cur } = live(); if (cur) runDelay(cur.id, +el.dataset.late); return }
   if (el?.dataset.act) {
@@ -642,10 +743,18 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   const t = e.target as HTMLInputElement
   const block = t.closest<HTMLElement>('.block')
-  if (block && t.matches('.tick')) { find(block.dataset.id!).done = t.checked; return commit() }
+  if (block && t.matches('.tick')) { find(block.dataset.id!).done = t.checked; commit(); return ticked(`.block[data-id="${block.dataset.id}"]`, 'strong', t.checked) }
   const li = t.closest<HTMLElement>('[data-task]')
-  if (li && t.type === 'checkbox') { data.tasks.find(x => x.id === li.dataset.task)!.done = t.checked; commit() }
+  if (li && t.type === 'checkbox') { data.tasks.find(x => x.id === li.dataset.task)!.done = t.checked; commit(); ticked(`[data-task="${li.dataset.task}"]`, '.t-title', t.checked) }
 })
+
+// Ticking something off: the box pops and a line draws through the title.
+function ticked(row: string, text: string, done: boolean) {
+  if (calm.matches) return
+  const box = document.querySelector(`${row} input[type=checkbox]`), label = document.querySelector(`${row} ${text}`)
+  if (box) animate(box, { scale: [0.6, 1] }, tactile)
+  if (label && done) animate(label, { backgroundSize: ['0% 1.5px', '100% 1.5px'] }, { duration: 0.32, ease: [0.22, 1, 0.36, 1] })
+}
 
 // Desktop: drag tasks from the backlog onto the timeline, with a live landing preview.
 let dragTask: string | null = null
@@ -719,7 +828,7 @@ main.addEventListener('pointerup', e => {
   drag = null
   if (!d) return
   clearTimeout(d.timer)
-  if (!d.moved) { d.el.classList.remove('lifted'); if (!(e.target as HTMLElement).matches('.tick')) openEditor(d.b); return }
+  if (!d.moved) { d.el.classList.remove('lifted'); if (!(e.target as HTMLElement).matches('.tick')) openEditor(d.b, d.el); return }
   const dm = snap((e.clientY - d.y0) / HOUR * 60)
   if (d.resize) {
     const end = Math.max(d.b.start + MIN_LENGTH, d.b.end + dm)

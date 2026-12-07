@@ -167,6 +167,17 @@
         <label>Day starts <select name="dayStart"></select></label>
         <label>Day ends <select name="dayEnd"></select></label>
       </div>
+      <h3>Reminders</h3>
+      <label>Remind me before each plan
+        <select name="remind">
+          <option value="0">Off</option>
+          <option value="5">5 minutes before</option>
+          <option value="10">10 minutes before</option>
+          <option value="15">15 minutes before</option>
+          <option value="30">30 minutes before</option>
+        </select>
+      </label>
+      <p id="remind-note" class="hint"></p>
       <h3>Account</h3>
       <div id="account"></div>
       <h3>Categories</h3>

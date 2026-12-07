@@ -10,3 +10,8 @@ self.addEventListener('fetch', e => {
       .catch(() => caches.match(e.request).then(r => r ?? caches.match('./'))),
   )
 })
+// Tapping a reminder brings the app forward, or opens it.
+self.addEventListener('notificationclick', e => {
+  e.notification.close()
+  e.waitUntil(self.clients.matchAll({ type: 'window' }).then(cs => cs[0]?.focus() ?? self.clients.openWindow('./')))
+})

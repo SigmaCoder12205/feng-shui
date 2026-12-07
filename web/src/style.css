@@ -489,6 +489,16 @@ dialog[open]::backdrop { animation: backdrop-in .22s ease-out; }
 #pop-add input { height: 36px; min-width: 0; }
 #pop-add input[type=time] { width: 112px; padding: 0 8px; }
 #pop-add .send { width: 36px; height: 36px; margin: 0; }
+.day-tools { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hair); }
+.day-tools summary { cursor: pointer; width: fit-content; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); }
+.day-tools[open] summary { margin-bottom: 8px; }
+.tool-row, .tpl { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin-bottom: 6px; }
+.tool-row input { min-width: 0; height: 34px; }
+.tool-row button { height: 34px; }
+.tpl > button:first-child { display: flex; align-items: center; gap: 6px; height: 34px; text-align: left; }
+.tpl > button:first-child span { margin-left: auto; font-size: 11px; color: var(--faint); }
+.tpl .t-del { opacity: 1; width: 34px; height: 34px; padding: 0; display: grid; place-items: center; }
+#title[role=button] { cursor: pointer; }
 dialog h2 { margin: 0 0 4px; font-size: 26px; font-weight: 800; letter-spacing: -.04em; }
 dialog h3 { margin: 12px 0 0; font-size: 13px; font-weight: 800; }
 dialog form { display: grid; gap: 12px; }

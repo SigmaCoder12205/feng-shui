@@ -63,7 +63,7 @@ const MODE_HINT: Record<Mode, string> = {
 // new one. Nothing waits on it: the new view is live and clickable straight away.
 function leave(dir: number) {
   document.querySelector('.leaving')?.remove()
-  if (calm.matches) return
+  if (calm.matches || rapid()) return
   const main = $('#main')
   const old = main.cloneNode(true) as HTMLElement
   old.removeAttribute('id')
@@ -76,10 +76,12 @@ function leave(dir: number) {
 }
 
 // New view content arrives from the direction you moved; a month ripples in cell by cell.
-function enter(dir: number) {
+function enter(dir: number, fast = false) {
   const els = [...$('#main').children] as HTMLElement[]
   if (calm.matches) return void animate(els, { opacity: [0, 1] }, { duration: 0.12 })
-  if (view === 'month') {
+  if (fast) return void animate(els, { opacity: [0.6, 1], x: [dir * 10, 0] }, { duration: 0.16, ease: [0.22, 1, 0.36, 1] })
+  // The cell-by-cell ripple greets the month when you open it; paging months slides it as one piece.
+  if (view === 'month' && !dir) {
     animate(els, { opacity: [0, 1], x: [dir * 24, 0] }, fluid)
     const cells = [...document.querySelectorAll<HTMLElement>('.cells > .cell')]
     // Hand the transform back to CSS afterwards: it carries the cursor tilt.
@@ -196,9 +198,16 @@ let miniMonth = new Date(cursor.getFullYear(), cursor.getMonth(), 1)
 let range = { from: 6, to: 23 } // hours shown on the current timeline
 let armed: string | null = null // task picked up by tap, waiting to be placed
 let navDir = 0 // direction of the current move through time, for the header roll
+// Tapping through days quickly: within this window each step skips the big transitions and just
+// swaps, so the app keeps up with the finger instead of queueing animations.
+let lastNav = 0, navQuick = false
+const rapid = () => performance.now() - lastNav < 450
 
 // Weighted, inertial scrolling for the timeline and the task list. Touch keeps the phone's own
 // momentum. The hour labels lean with scroll speed, so fast scrolling has a feel to it.
+let measuring = 0
+// Lenis re-reads the scroll height; doing that mid-render forces an extra layout, so wait a frame.
+const remeasure = () => { measuring ||= requestAnimationFrame(() => { measuring = 0; lenis.resize() }) }
 const lenis = new Lenis({ wrapper: $('#main'), content: $('#main'), autoRaf: true, lerp: 0.12, smoothWheel: !calm.matches })
 const poolLenis = new Lenis({ wrapper: $('#pool'), content: $('#pool'), autoRaf: true, lerp: 0.12, smoothWheel: !calm.matches })
 lenis.on('scroll', ({ velocity }: Lenis) => {
@@ -226,7 +235,7 @@ function render() {
     view === 'day' ? timeline([cursor]) :
     view === 'week' ? timeline(Array.from({ length: 7 }, (_, i) => addDays(weekStart(cursor), i))) :
     view === 'month' ? month() : year()
-  lenis?.resize()
+  remeasure()
   renderHeader()
   renderDock()
   renderPool()
@@ -249,9 +258,9 @@ function renderHeader() {
   title.title = view === 'day' ? 'Tap to add, copy or paste this day' : ''
   title.setAttribute('role', view === 'day' ? 'button' : 'heading')
   if (!title.firstChild) title.innerHTML = '<span class="num"></span><span class="sub"><b></b><span></span></span>'
-  kinetic(title.querySelector('.num')!, num, navDir)
-  kinetic(title.querySelector('.sub b')!, top, navDir)
-  kinetic(title.querySelector('.sub > span')!, sub, navDir)
+  kinetic(title.querySelector('.num')!, num, navDir, navQuick)
+  kinetic(title.querySelector('.sub b')!, top, navDir, navQuick)
+  kinetic(title.querySelector('.sub > span')!, sub, navDir, navQuick)
   document.querySelectorAll<HTMLElement>('[data-view]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === view)))
   $('#pool-toggle').textContent = `Tasks ${data.tasks.filter(t => !t.done).length}`
   moveInk()
@@ -742,14 +751,18 @@ document.addEventListener('click', e => {
   const t = e.target as HTMLElement
   const go = (fn: () => void, dir = 0) => {
     if (dayPop.matches(':popover-open')) dayPop.hidePopover()
+    const fast = rapid()
     leave(dir)
+    lastNav = performance.now()
     fn()
     miniMonth = new Date(cursor.getFullYear(), cursor.getMonth(), 1)
     navDir = dir
+    navQuick = fast // flicking through: the header swaps instead of rolling
     render()
     navDir = 0
+    navQuick = false
     focusNow()
-    enter(dir)
+    enter(dir, fast)
   }
   const el = t.closest<HTMLElement>('[data-view],[data-nav],[data-goto],[data-day],[data-edit],[data-month],[data-mini],[data-filter],[data-late],[data-act],#settings-open,#settings-open-sm,#pool-toggle,#rail-toggle')
   if (el?.dataset.day) return openDay(el, el.dataset.day)

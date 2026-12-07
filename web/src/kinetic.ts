@@ -11,12 +11,12 @@ const chars = (s: string) => [...s].map(c => `<span class="ch">${c === ' ' ? '&n
 
 /** Sets `el`'s text. When it changes, old characters whip out and new ones roll in from the
  *  direction of travel (dir 1 = forward in time = up, -1 = back = down, 0 = a plain swap). */
-export function kinetic(el: HTMLElement, text: string, dir = 0) {
+export function kinetic(el: HTMLElement, text: string, dir = 0, quick = false) {
   if (el.dataset.text === text) return
   const old = el.dataset.text
   el.dataset.text = text
   el.setAttribute('aria-label', text)
-  if (old === undefined || calm.matches) { el.innerHTML = `<span class="kin" aria-hidden="true">${chars(text)}</span>`; return }
+  if (old === undefined || calm.matches || quick) { el.innerHTML = `<span class="kin" aria-hidden="true">${chars(text)}</span>`; return }
   el.querySelectorAll('.kin-out').forEach(n => n.remove())
   el.querySelector('.kin')?.classList.replace('kin', 'kin-out')
   el.insertAdjacentHTML('beforeend', `<span class="kin" aria-hidden="true">${chars(text)}</span>`)

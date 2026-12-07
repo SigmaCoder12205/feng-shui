@@ -22,8 +22,9 @@ export function kinetic(el: HTMLElement, text: string, dir = 0, quick = false) {
   el.insertAdjacentHTML('beforeend', `<span class="kin" aria-hidden="true">${chars(text)}</span>`)
   const d = dir || 1
   const out = el.querySelector('.kin-out')
-  if (out) animate(out.children, { y: [0, `${-d * 110}%`], opacity: [1, 0] }, { ...exit, delay: stagger(0.012) }).then(() => out.remove())
-  animate(el.querySelector('.kin')!.children, { y: [`${d * 110}%`, 0] }, { ...roll, delay: stagger(0.025) })
+  // Spread the HTMLCollections: Motion skips a live collection, leaving both words in place.
+  if (out) animate([...out.children], { y: [0, `${-d * 110}%`], opacity: [1, 0] }, { ...exit, delay: stagger(0.008) }).then(() => out.remove())
+  animate([...el.querySelector('.kin')!.children], { y: [`${d * 110}%`, 0] }, { ...roll, delay: stagger(0.025) })
 }
 
 // ---------- shared-element morph ----------

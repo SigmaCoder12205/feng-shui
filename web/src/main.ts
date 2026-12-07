@@ -59,22 +59,6 @@ const MODE_HINT: Record<Mode, string> = {
 }
 
 // ---------- motion ----------
-// The view you're leaving slides out the way you came from, as a frozen copy laid over the
-// new one. Nothing waits on it: the new view is live and clickable straight away.
-function leave(dir: number) {
-  document.querySelector('.leaving')?.remove()
-  if (calm.matches || rapid()) return
-  const main = $('#main')
-  const old = main.cloneNode(true) as HTMLElement
-  old.removeAttribute('id')
-  old.classList.add('leaving')
-  old.inert = true
-  Object.assign(old.style, { top: `${main.offsetTop}px`, left: `${main.offsetLeft}px`, width: `${main.offsetWidth}px`, height: `${main.offsetHeight}px` })
-  main.after(old)
-  old.scrollTop = main.scrollTop
-  animate(old, { opacity: 0, x: -dir * 32 }, exit).then(() => old.remove())
-}
-
 // New view content arrives from the direction you moved; a month ripples in cell by cell.
 function enter(dir: number, fast = false) {
   const els = [...$('#main').children] as HTMLElement[]
@@ -752,7 +736,6 @@ document.addEventListener('click', e => {
   const go = (fn: () => void, dir = 0) => {
     if (dayPop.matches(':popover-open')) dayPop.hidePopover()
     const fast = rapid()
-    leave(dir)
     lastNav = performance.now()
     fn()
     miniMonth = new Date(cursor.getFullYear(), cursor.getMonth(), 1)

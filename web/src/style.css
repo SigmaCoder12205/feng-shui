@@ -464,7 +464,6 @@ dialog[open]::backdrop { animation: backdrop-in .22s ease-out; }
 @keyframes backdrop-in { from { opacity: 0; } }
 
 /* the view you just left, sliding out over the new one */
-.leaving { position: absolute; z-index: 2; overflow: hidden; pointer-events: none; }
 
 /* ---------- day popover (month view) ---------- */
 .day-pop[popover] { position: fixed; inset: auto; margin: 0; }

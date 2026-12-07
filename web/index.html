@@ -133,6 +133,8 @@
     <ul>
       <li><b>Your day runs top to bottom.</b> Click any empty time to add a plan, or drag one in from your tasks.</li>
       <li><b>Flexible plans move on their own.</b> If something runs over, they slide later. Fixed plans stay put.</li>
+      <li><b>Had a good day?</b> Tap the date, choose Copy this day, then tap another day and Paste.</li>
+      <li><b>Want reminders?</b> Turn them on in Settings.</li>
       <li><b>Running late?</b> Tap +5m or +15m at the bottom and the rest of your day shifts to fit.</li>
     </ul>
     <button class="primary" popovertarget="guide" popovertargetaction="hide">Got it</button>
@@ -168,15 +170,7 @@
         <label>Day ends <select name="dayEnd"></select></label>
       </div>
       <h3>Reminders</h3>
-      <label>Remind me before each plan
-        <select name="remind">
-          <option value="0">Off</option>
-          <option value="5">5 minutes before</option>
-          <option value="10">10 minutes before</option>
-          <option value="15">15 minutes before</option>
-          <option value="30">30 minutes before</option>
-        </select>
-      </label>
+      <fieldset class="toggles"><label><input type="checkbox" name="remind"> Remind me 10 minutes before each plan</label></fieldset>
       <p id="remind-note" class="hint"></p>
       <h3>Account</h3>
       <div id="account"></div>

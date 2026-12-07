@@ -21,8 +21,7 @@ interface Cat { id: string; name: string; color: string }
 type Theme = keyof typeof tokens.themes
 interface Settings { remind?: number; dayStart: number; dayEnd: number; theme: Theme; accent: string; hidden?: string[]; railClosed?: boolean; seenGuide?: boolean }
 type Slot = Pick<Block, 'title' | 'cat' | 'start' | 'end' | 'mode' | 'note'>
-interface Template { id: string; name: string; items: Slot[] }
-interface Data { blocks: Block[]; tasks: Task[]; cats: Cat[]; settings: Settings; templates?: Template[]; updated?: number }
+interface Data { blocks: Block[]; tasks: Task[]; cats: Cat[]; settings: Settings; copied?: { from: string; items: Slot[] }; updated?: number }
 type View = 'day' | 'week' | 'month' | 'year'
 
 const KEY = 'fengshui:v1'
@@ -244,9 +243,10 @@ function renderHeader() {
     view === 'month' ? [opt({ month: 'short' }), opt({ month: 'long' }), String(cursor.getFullYear())] :
     [String(cursor.getFullYear()).slice(2), String(cursor.getFullYear()), `${data.blocks.filter(b => b.date.startsWith(`${cursor.getFullYear()}-`)).length} planned`]
   const title = $('#title')
-  // In day view the header opens this day's tools (add, copy, templates).
+  // In day view the header opens this day's quick menu (add, copy, paste).
   if (view === 'day') Object.assign(title.dataset, { day: iso(cursor) }); else delete title.dataset.day
   title.tabIndex = view === 'day' ? 0 : -1
+  title.title = view === 'day' ? 'Tap to add, copy or paste this day' : ''
   title.setAttribute('role', view === 'day' ? 'button' : 'heading')
   if (!title.firstChild) title.innerHTML = '<span class="num"></span><span class="sub"><b></b><span></span></span>'
   kinetic(title.querySelector('.num')!, num, navDir)
@@ -591,7 +591,7 @@ function remindNote(msg = '') {
 }
 async function setRemind(lead: number) {
   if (lead && 'Notification' in window && Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') {
-    sField('remind').value = '0'
+    sField('remind').checked = false
     return remindNote('Notifications are blocked. Allow them for this site in your browser settings, then try again.')
   }
   data.settings.remind = lead
@@ -607,7 +607,7 @@ function openSettings() {
   sField('accent').value = s.accent || tokens.themes[s.theme].accent
   sField('dayStart').innerHTML = hours(s.dayStart, 0, 12)
   sField('dayEnd').innerHTML = hours(s.dayEnd, 13, 24)
-  sField('remind').value = String(s.remind ?? 0)
+  sField('remind').checked = !!s.remind
   remindNote()
   renderCats()
   openDialog(settings)
@@ -622,7 +622,7 @@ stForm.addEventListener('input', e => {
   } else if (t.name === 'theme') { data.settings.theme = t.value as Theme; data.settings.accent = ''; sField('accent').value = tokens.themes[data.settings.theme].accent }
   else if (t.name === 'accent') data.settings.accent = t.value
   else if (t.name === 'dayStart' || t.name === 'dayEnd') data.settings[t.name] = +t.value
-  else if (t.name === 'remind') return void setRemind(+t.value)
+  else if (t.name === 'remind') return void setRemind(t.checked ? 10 : 0)
   applyTheme()
   save()
   render()
@@ -683,42 +683,20 @@ function renderDayPop() {
       <input name="start" type="time" value="${hhmm(bs.at(-1)?.end ?? 9 * 60)}" aria-label="Starts at">
       <button class="send" aria-label="Add plan"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg></button>
     </form>
-    <details class="day-tools"${toolsOpen ? ' open' : ''}>
-      <summary>Copy &amp; templates</summary>
-      ${bs.length ? `<div class="tool-row"><input type="date" name="copyTo" value="${iso(addDays(d, 1))}" aria-label="Copy to date">
-        <button type="button" data-copy>Copy day</button></div>
-      <div class="tool-row"><input name="tplName" placeholder="Name, like Work day" aria-label="Template name">
-        <button type="button" data-save-tpl>Save as template</button></div>` : ''}
-      ${(data.templates ?? []).map(t => `<div class="tpl"><button type="button" data-tpl="${t.id}">Use <b>${esc(t.name)}</b> <span>${t.items.length} plan${t.items.length === 1 ? "" : "s"}</span></button>
-        <button type="button" class="t-del" data-tpl-del="${t.id}" aria-label="Delete template ${esc(t.name)}"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>`).join('')
-        || (bs.length ? '' : '<p class="empty">Plan a day, then save it here to reuse it.</p>')}
-    </details>`
+    ${bs.length || data.copied ? `<div class="day-tools">
+      ${bs.length ? `<button type="button" data-copy>${data.copied?.from === popDate ? 'Copied ✓' : 'Copy this day'}</button>` : ''}
+      ${data.copied && data.copied.from !== popDate ? `<button type="button" data-paste>Paste ${parse(data.copied.from).toLocaleDateString([], { weekday: 'long' })}’s plans</button>` : ''}
+    </div>` : ''}`
 }
-let toolsOpen = false
 $('#title').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && view === 'day') { e.preventDefault(); openDay($('#title'), iso(cursor)) } })
 const slot = (b: Slot): Slot => ({ title: b.title, cat: b.cat, start: b.start, end: b.end, mode: b.mode, ...(b.note ? { note: b.note } : {}) })
-const place = (date: string, items: Slot[]) => {
-  for (const x of items) data.blocks.push({ ...slot(x), id: uid(), date, approx: false, tbd: false, todo: false, done: false, skipped: false })
-}
-dayPop.addEventListener('toggle', e => { if ((e.target as HTMLElement).matches?.('.day-tools')) toolsOpen = (e.target as HTMLDetailsElement).open }, true)
+// Copy a day, then paste it onto any other day. The copy is kept (and synced), so a good day can
+// be pasted again and again, like a template.
 dayPop.addEventListener('click', e => {
-  const t = (e.target as HTMLElement).closest<HTMLElement>('[data-copy],[data-save-tpl],[data-tpl],[data-tpl-del]')
+  const t = (e.target as HTMLElement).closest<HTMLElement>('[data-copy],[data-paste]')
   if (!t) return
-  const field = (n: string) => dayPop.querySelector<HTMLInputElement>(`[name=${n}]`)!
-  // Copies everything on the day, including categories hidden by a filter.
-  const bs = data.blocks.filter(b => b.date === popDate).sort((a, b) => a.start - b.start)
-  if (t.dataset.copy !== undefined) {
-    const to = field('copyTo').value
-    if (!to || to === popDate) return
-    place(to, bs)
-    t.textContent = `Copied to ${parse(to).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}`
-    return void commit()
-  }
-  if (t.dataset.saveTpl !== undefined) {
-    const name = field('tplName').value.trim() || parse(popDate).toLocaleDateString([], { weekday: 'long' })
-    ;(data.templates ??= []).push({ id: uid(), name, items: bs.map(slot) })
-  } else if (t.dataset.tpl) place(popDate, data.templates!.find(x => x.id === t.dataset.tpl)!.items)
-  else if (t.dataset.tplDel) data.templates = data.templates!.filter(x => x.id !== t.dataset.tplDel)
+  if (t.dataset.copy !== undefined) data.copied = { from: popDate, items: data.blocks.filter(b => b.date === popDate).sort((a, b) => a.start - b.start).map(slot) }
+  else for (const x of data.copied!.items) data.blocks.push({ ...slot(x), id: uid(), date: popDate, approx: false, tbd: false, todo: false, done: false, skipped: false })
   commit()
   renderDayPop()
 })

@@ -3,3 +3,6 @@ dist/
 .claude/
 .env*
 .playwright-mcp/
+
+# per-user design tool state
+.impeccable/

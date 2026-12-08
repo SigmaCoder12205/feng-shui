@@ -5,6 +5,7 @@ import { animate, stagger } from 'motion'
 import Lenis from 'lenis'
 import 'lenis/dist/lenis.css'
 import { calm, exit, fluid, tactile } from './motion.ts'
+import { calendarTexts, importWindow, parseIcs } from './ics.ts'
 import { burst, kinetic, liquidInk, morphClose, morphOpen, morphReset, startPointerFx } from './kinetic.ts'
 import './style.css'
 import tokens from '../../shared/tokens.json'
@@ -15,6 +16,7 @@ interface Block {
   id: string; date: string; start: number; end: number; mode: Mode
   title: string; cat: string; approx: boolean; tbd: boolean; todo: boolean; done: boolean; skipped: boolean
   note?: string
+  src?: string // where an imported event came from, so importing again doesn't duplicate it
 }
 interface Task { id: string; title: string; cat: string; dur: number; done: boolean }
 interface Cat { id: string; name: string; color: string }
@@ -601,6 +603,7 @@ function openSettings() {
   sField('dayStart').innerHTML = hours(s.dayStart, 0, 12)
   sField('dayEnd').innerHTML = hours(s.dayEnd, 13, 24)
   sField('remind').checked = !!s.remind
+  $('#import-note').textContent = ''
   remindNote()
   renderCats()
   openDialog(settings)
@@ -1043,6 +1046,40 @@ const sync = startSync(() => data, d => {
   applyTheme()
   render()
 }, showAccount)
+
+// ---------- import ----------
+// Events from another calendar come in as Fixed plans. Importing the same file again only adds
+// what's new.
+$<HTMLInputElement>('#import-file').addEventListener('change', async e => {
+  const input = e.target as HTMLInputElement, file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  const note = $('#import-note')
+  note.textContent = 'Reading your calendar…'
+  try {
+    const { from, to } = importWindow()
+    const have = new Set(data.blocks.map(b => b.src).filter(Boolean))
+    let added = 0, allDay = 0, found = 0
+    for (const text of await calendarTexts(file)) {
+      const r = parseIcs(text, from, to)
+      allDay += r.allDay
+      found += r.events.length
+      for (const ev of r.events) {
+        if (have.has(ev.uid)) continue
+        have.add(ev.uid)
+        data.blocks.push({ id: uid(), src: ev.uid, date: ev.date, start: ev.start, end: ev.end, title: ev.title, ...(ev.note ? { note: ev.note } : {}),
+          mode: 'pinned', cat: data.cats[0].id, approx: false, tbd: false, todo: false, done: false, skipped: false })
+        added++
+      }
+    }
+    if (!found && !allDay) throw new Error('empty')
+    commit()
+    note.textContent = added ? `Added ${added} event${added === 1 ? '' : 's'} from the last month and the next year.` : 'Everything in that file is already here.'
+    if (allDay) note.textContent += ` ${allDay} all-day event${allDay === 1 ? ' was' : 's were'} left out.`
+  } catch {
+    note.textContent = 'That file didn’t have any events in it. Pick the .ics or .zip file your calendar exported.'
+  }
+})
 
 // ---------- reminders ----------
 // Notifies a few minutes before each plan today. Runs while the app is open or recently in the

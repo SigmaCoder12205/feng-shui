@@ -134,6 +134,7 @@
       <li><b>Your day runs top to bottom.</b> Click any empty time to add a plan, or drag one in from your tasks.</li>
       <li><b>Flexible plans move on their own.</b> If something runs over, they slide later. Fixed plans stay put.</li>
       <li><b>Had a good day?</b> Tap the date, choose Copy this day, then tap another day and Paste.</li>
+      <li><b>Already use Google or Apple Calendar?</b> Import it in Settings.</li>
       <li><b>Want reminders?</b> Turn them on in Settings.</li>
       <li><b>Running late?</b> Tap +5m or +15m at the bottom and the rest of your day shifts to fit.</li>
     </ul>
@@ -169,6 +170,14 @@
         <label>Day starts <select name="dayStart"></select></label>
         <label>Day ends <select name="dayEnd"></select></label>
       </div>
+      <h3>Bring in your calendar</h3>
+      <label class="file-btn"><input type="file" id="import-file" accept=".ics,.zip,text/calendar,application/zip"> Import from Google or Apple Calendar</label>
+      <details class="more how">
+        <summary>How do I get the file?</summary>
+        <p class="hint"><b>Google:</b> on a computer, open Google Calendar, then Settings, Import &amp; export, Export. Pick the file it downloads.<br>
+        <b>Apple:</b> on a Mac, open Calendar, choose a calendar, then File, Export.</p>
+      </details>
+      <p id="import-note" class="hint" role="status"></p>
       <h3>Reminders</h3>
       <fieldset class="toggles"><label><input type="checkbox" name="remind"> Remind me 10 minutes before each plan</label></fieldset>
       <p id="remind-note" class="hint"></p>

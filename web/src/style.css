@@ -491,6 +491,10 @@ dialog[open]::backdrop { animation: backdrop-in .22s ease-out; }
 .day-tools { display: flex; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hair); }
 .day-tools button { flex: 1; height: 36px; }
 #title[role=button] { cursor: pointer; }
+.file-btn { position: relative; display: flex; align-items: center; justify-content: center; height: 38px; padding: 0 14px; border-radius: 10px; background: var(--raised); box-shadow: var(--control); color: var(--text); font-size: 13px; font-weight: 700; text-transform: none; letter-spacing: normal; cursor: pointer; }
+.file-btn:hover { background: color-mix(in oklab, var(--text) 6%, var(--raised)); }
+.file-btn:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.file-btn input { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; opacity: 0; cursor: pointer; }
 dialog h2 { margin: 0 0 4px; font-size: 26px; font-weight: 800; letter-spacing: -.04em; }
 dialog h3 { margin: 12px 0 0; font-size: 13px; font-weight: 800; }
 dialog form { display: grid; gap: 12px; }
@@ -510,6 +514,8 @@ menu.stack { flex-direction: column; align-items: stretch; }
 details.more summary { cursor: pointer; width: fit-content; padding: 4px 0; font-size: 13px; font-weight: 700; color: var(--muted); }
 details.more summary:hover { color: var(--text); }
 details.more[open] summary { margin-bottom: 10px; }
+details.more { white-space: normal; padding-left: 0; } /* .more is also the month's "+3 more" label */
+.how p { margin: 0 0 4px; line-height: 1.6; }
 #ask-text { margin: 0; font-size: 13.5px; color: var(--muted); }
 #ask-text b { color: var(--text); font-weight: 700; }
 #account { display: grid; gap: 8px; }

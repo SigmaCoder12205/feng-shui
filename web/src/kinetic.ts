@@ -70,11 +70,10 @@ export function morphReset(panel: HTMLElement) {
 const MAGNETS = '.today-btn, .send, .views, .nav .icon-btn, .dock-btn, #settings-open-sm'
 let tilted: HTMLElement | null = null
 
-function tilt(el: HTMLElement | null, x: number, y: number) {
+function tilt(el: HTMLElement | null, x: number, y: number, r = el?.getBoundingClientRect()) {
   if (tilted && tilted !== el) for (const p of ['--rx', '--ry']) tilted.style.removeProperty(p)
   tilted = el
-  if (!el) return
-  const r = el.getBoundingClientRect()
+  if (!el || !r) return
   const px = (x - r.left) / r.width - 0.5, py = (y - r.top) / r.height - 0.5
   // Tall or wide cards tilt less, so their far edges never swing far.
   const maxX = Math.min(7, 900 / r.height), maxY = Math.min(7, 1400 / r.width)
@@ -85,18 +84,20 @@ function tilt(el: HTMLElement | null, x: number, y: number) {
 }
 
 function magnets(x: number, y: number) {
-  for (const el of document.querySelectorAll<HTMLElement>(MAGNETS)) {
-    if (el.matches(':disabled')) continue
-    const r = el.getBoundingClientRect()
-    if (!r.width) continue
+  // All reads, then all writes: one layout per frame however many controls there are.
+  const els = [...document.querySelectorAll<HTMLElement>(MAGNETS)].filter(el => !el.matches(':disabled'))
+  const boxes = els.map(el => el.getBoundingClientRect())
+  els.forEach((el, i) => {
+    const r = boxes[i]
+    if (!r.width) return
     // Distance from the pointer to the control's edge; inside it counts as zero.
     const d = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom))
-    if (d > 24) { if (el.style.translate) el.style.translate = ''; continue }
+    if (d > 24) { if (el.style.translate) el.style.translate = ''; return }
     const k = (1 - d / 24) * 0.22, cap = el.matches('.views') ? 3 : 6
     const mx = Math.max(-cap, Math.min(cap, (x - (r.left + r.width / 2)) * k))
     const my = Math.max(-cap, Math.min(cap, (y - (r.top + r.height / 2)) * k))
     el.style.translate = `${mx.toFixed(1)}px ${my.toFixed(1)}px`
-  }
+  })
 }
 
 export function startPointerFx(busy: () => boolean) {
@@ -106,9 +107,11 @@ export function startPointerFx(busy: () => boolean) {
     last = e
     frame ||= requestAnimationFrame(() => {
       frame = 0
-      const t = last!.target as HTMLElement
-      tilt(busy() ? null : t.closest<HTMLElement>('.block')?.querySelector<HTMLElement>('.b-body') ?? t.closest<HTMLElement>('.cell'), last!.clientX, last!.clientY)
-      magnets(last!.clientX, last!.clientY)
+      const t = last!.target as HTMLElement, { clientX: x, clientY: y } = last!
+      const card = busy() ? null : t.closest<HTMLElement>('.block')?.querySelector<HTMLElement>('.b-body') ?? t.closest<HTMLElement>('.cell')
+      const box = card?.getBoundingClientRect() // read before magnets() starts writing
+      magnets(x, y)
+      tilt(card, x, y, box)
     })
   })
   document.addEventListener('pointerleave', () => { tilt(null, 0, 0); magnets(-1e4, -1e4) })

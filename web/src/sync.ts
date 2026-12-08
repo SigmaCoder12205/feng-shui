@@ -7,13 +7,19 @@ const LINKED = 'fengshui:linked-user'
 export let session: Session | null = null
 export type Status = 'off' | 'syncing' | 'synced' | 'error'
 
-// ponytail: whole-calendar last-write-wins; per-block merge if two devices edit at the same moment matters.
+// The whole calendar is one row. Before writing, a device checks whether another device has
+// written since it last looked; if so it folds the other copy in (see `merge`) rather than
+// overwriting it.
+// ponytail: an item deleted on one device can come back if another device still has it; true
+// per-item sync (tombstones) if that matters.
 export function startSync<T extends { updated?: number }>(
   get: () => T,
   replace: (d: T) => void,
   status: (s: Status, email?: string) => void,
+  merge: (keep: T, add: T) => T, // `keep` wins where both have the same item
 ) {
   let timer = 0
+  let seen = 0 // updated_at of the server copy this device last read or wrote
   const pull = async () => {
     if (!session) return status('off')
     status('syncing', session.user.email)
@@ -25,16 +31,27 @@ export function startSync<T extends { updated?: number }>(
     const first = localStorage.getItem(LINKED) !== session.user.id
     localStorage.setItem(LINKED, session.user.id)
     const remote = row ? Date.parse(row.updated_at) : 0
+    seen = Math.max(seen, remote)
+    // A device that was used before signing in keeps its own plans alongside the account's.
+    if (row && first && local.updated) { replace(merge(row.data, local)); return void push() }
     if (row && (first || remote > (local.updated ?? 0))) replace({ ...row.data, updated: remote })
-    else if (!row || (local.updated ?? 0) > remote) return push()
+    else if (!row || (local.updated ?? 0) > remote) return void push()
     status('synced', session.user.email)
   }
-  const push = async () => {
-    if (!session) return
+  /** Uploads this device's calendar; true once the account has it. */
+  const push = async (): Promise<boolean> => {
+    if (!session) return false
     status('syncing', session.user.email)
-    const d = get()
-    const { error } = await sb.from('calendars').upsert({ data: d, updated_at: new Date(d.updated ?? Date.now()).toISOString() })
+    const { data: row, error: readError } = await sb.from('calendars').select('data, updated_at').maybeSingle()
+    if (readError) { status('error', session.user.email); return false }
+    let d = get()
+    // Someone else wrote since we last looked: keep their additions too.
+    if (row && Date.parse(row.updated_at) > seen) { d = { ...merge(d, row.data), updated: Date.now() }; replace(d) }
+    const updated_at = new Date(d.updated ?? Date.now()).toISOString()
+    const { error } = await sb.from('calendars').upsert({ data: d, updated_at })
+    if (!error) seen = Date.parse(updated_at)
     status(error ? 'error' : 'synced', session.user.email)
+    return !error
   }
   sb.auth.onAuthStateChange((_e, s) => {
     const was = session?.user.id
@@ -47,10 +64,11 @@ export function startSync<T extends { updated?: number }>(
   setInterval(() => { if (document.visibilityState === 'visible') pull() }, 30_000) // pick up other devices' changes
   return {
     changed: () => { clearTimeout(timer); timer = window.setTimeout(push, 800) },
-    // Upload anything still waiting, then sign out. The next sign-in on this device starts fresh.
+    // Upload anything still waiting, then sign out. Throws, keeping everything, if the upload
+    // fails, so nothing is wiped that the account doesn't have.
     signOut: async () => {
       clearTimeout(timer)
-      await push()
+      if (!await push()) throw new Error('upload failed')
       localStorage.removeItem(LINKED)
       await sb.auth.signOut({ scope: 'local' }) // this device only; the default signs out every device
     },

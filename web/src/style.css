@@ -39,7 +39,7 @@ body.rail-closed { --rail-w: 0px; }
 body.rail-closed #rail { display: none; }
 
 svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.mono, .gutter span, .b-time, .badge, .t-dur, .now span, .late button, .col-head b, .cell b, .mini-grid button, .mini-days button, #title .num, .dock-text em, #pool-count, .legend em, .group em {
+.gutter span, .b-time, .badge, .t-dur, .now span, .late button, .col-head b, .cell b, .mini-grid button, .mini-days button, #title .num, .dock-text em, #pool-count, .legend em, .group em {
   font-family: var(--mono); font-variant-numeric: tabular-nums lining-nums; font-weight: 700;
 }
 /* display face: headings and block titles carry the brand */
@@ -263,7 +263,6 @@ body.dragging-task .col:hover { background: rgb(255 255 255 / .015); }
 /* not decided yet: frosted, dashed, open */
 .block.tbd .b-body {
   background: rgb(255 255 255 / .03);
-  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   box-shadow: none; outline: 1px dashed rgb(255 255 255 / .16); outline-offset: -1px;
 }
 .block.tbd .b-body::before { background: color-mix(in oklab, var(--c) 60%, transparent); box-shadow: none; }
@@ -599,4 +598,12 @@ details.more { white-space: normal; padding-left: 0; } /* .more is also the mont
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; }
+}
+
+/* fingers: every target at least ~40px tall, ticks 44px to the touch */
+@media (pointer: coarse) {
+  input[type=checkbox]::before { inset: -14px; }
+  .views button { height: 38px; }
+  #quick .chip, #quick .send { height: 36px; }
+  #quick .send { width: 36px; }
 }

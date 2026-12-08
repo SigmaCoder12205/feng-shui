@@ -10,7 +10,7 @@ import { burst, kinetic, liquidInk, morphClose, morphOpen, morphReset, startPoin
 import './style.css'
 import tokens from '../../shared/tokens.json'
 import { delay, MIN_LENGTH, type Answer, type Mode } from './shift.ts'
-import { sendLink, setPassword, signIn, signUp, startSync, type Status } from './sync.ts'
+import type { Status } from './sync.ts'
 
 interface Block {
   id: string; date: string; start: number; end: number; mode: Mode
@@ -84,10 +84,10 @@ function withFlip(fn: () => void) {
   const before = new Map([...document.querySelectorAll<HTMLElement>(FLIPPED)].map(el => [el.dataset.id!, el.getBoundingClientRect()]))
   fn()
   if (calm.matches) return
-  for (const el of document.querySelectorAll<HTMLElement>(FLIPPED)) {
-    const a = before.get(el.dataset.id!)
+  // Measure every element first, then start animations, so the browser lays out once.
+  const after = [...document.querySelectorAll<HTMLElement>(FLIPPED)].map(el => [el, before.get(el.dataset.id!), el.getBoundingClientRect()] as const)
+  for (const [el, a, b] of after) {
     if (!a) { if (before.size) animate(el, { opacity: [0, 1], scale: [0.94, 1] }, tactile); continue }
-    const b = el.getBoundingClientRect()
     const dx = a.left - b.left, dy = a.top - b.top
     if (Math.abs(dx) + Math.abs(dy) > 1) animate(el, { x: [dx, 0], y: [dy, 0] }, fluid)
   }
@@ -110,11 +110,28 @@ function openDialog(d: HTMLDialogElement, from?: Element | DOMRect | null) {
   origins.set(d, originOf(from))
   morphOpen(d, from)
 }
-async function closeDialog(d: HTMLDialogElement, value: string) {
+// Closing is instant, so the page answers the very next tap; a frozen copy of the panel plays
+// the shrink back into its card on top.
+function closeDialog(d: HTMLDialogElement, value: string) {
   const sel = origins.get(d)
-  await morphClose(d, sel ? document.querySelector(sel) : null)
+  const copy = freeze(d)
   d.close(value)
   morphReset(d)
+  morphClose(copy, sel ? document.querySelector(sel) : null).then(() => copy.remove())
+}
+/** An inert, fixed copy of a panel exactly where it sits now, typed values and all. */
+function freeze(panel: HTMLElement) {
+  const r = panel.getBoundingClientRect()
+  const copy = panel.cloneNode(true) as HTMLElement
+  for (const x of [copy, ...copy.querySelectorAll('[id]')]) x.removeAttribute('id')
+  copy.removeAttribute('popover')
+  copy.inert = true
+  const from = panel.querySelectorAll<HTMLInputElement>('input, select, textarea'), to = copy.querySelectorAll<HTMLInputElement>('input, select, textarea')
+  from.forEach((x, i) => { to[i].value = x.value; to[i].checked = x.checked })
+  Object.assign(copy.style, { position: 'fixed', inset: 'auto', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, margin: '0', zIndex: '60' })
+  if (calm.matches) copy.hidden = true
+  document.body.append(copy)
+  return copy
 }
 // Dialog forms and Escape close through the animation instead of snapping shut.
 for (const d of document.querySelectorAll('dialog')) {
@@ -140,7 +157,7 @@ document.addEventListener('pointerdown', e => {
 function seed(): Data {
   const date = iso(new Date())
   const b = (title: string, cat: string, s: string, e: string, extra: Partial<Block> = {}): Block => ({
-    id: uid(), date, start: fromHhmm(s), end: fromHhmm(e), mode: 'shift', title, cat,
+    id: `sample-${uid()}`, date, start: fromHhmm(s), end: fromHhmm(e), mode: 'shift', title, cat,
     approx: false, tbd: false, todo: false, done: false, skipped: false, ...extra,
   })
   return {
@@ -153,8 +170,8 @@ function seed(): Data {
       b('Head home, or out with mates', 'social', '15:15', '16:30', { approx: true, tbd: true, mode: 'ask' }),
     ],
     tasks: [
-      { id: uid(), title: 'Pick up groceries', cat: 'routine', dur: 30, done: false },
-      { id: uid(), title: 'Gym', cat: 'health', dur: 60, done: false },
+      { id: `sample-${uid()}`, title: 'Pick up groceries', cat: 'routine', dur: 30, done: false },
+      { id: `sample-${uid()}`, title: 'Gym', cat: 'health', dur: 60, done: false },
     ],
     settings: { dayStart: 6, dayEnd: 23, theme: 'fengshui', accent: '' },
   }
@@ -166,7 +183,23 @@ function load(): Data {
 }
 
 let data = load()
-const save = () => { data.updated = Date.now(); localStorage.setItem(KEY, JSON.stringify(data)); sync?.changed() }
+// Two copies of the calendar folded together: everything in `keep`, plus whatever only `add`
+// has. Used when another device wrote first, and when a used device signs in for the first time.
+function merge(keep: Data, add: Data): Data {
+  // The starter examples a new device shows never get copied into an account.
+  const union = <X extends { id: string }>(a: X[], b: X[] = []) => [...a, ...b.filter(x => !x.id.startsWith('sample-') && !a.some(y => y.id === x.id))]
+  return { ...keep, blocks: union(keep.blocks, add.blocks), tasks: union(keep.tasks, add.tasks), cats: union(keep.cats, add.cats) }
+}
+// Accounts and sync (Supabase, most of the download) load in their own file after the calendar
+// has drawn, so the app opens at full speed and works offline without them.
+const auth = import('./sync.ts')
+let sync: { changed(): void; signOut(): Promise<void> } | undefined
+const save = () => {
+  data.updated = Date.now()
+  // Storage full (a huge import) must not stop the change reaching the screen or the account.
+  try { localStorage.setItem(KEY, JSON.stringify(data)) } catch { console.warn('Feng Shui: this device’s storage is full; changes still sync to your account.') }
+  sync?.changed()
+}
 const commit = () => { save(); withFlip(render) }
 const find = (id: string) => data.blocks.find(b => b.id === id)!
 const cat = (id: string): Cat => {
@@ -548,10 +581,12 @@ function openEditor(b: Block, from?: Element | DOMRect | null) {
 }
 
 editor.addEventListener('close', () => {
-  const b = editing
+  // Look the block up again by id: a sync may have swapped in a fresh copy of the calendar while
+  // the editor was open, leaving `editing` pointing at the old one.
+  const b = editing && (data.blocks.find(x => x.id === editing!.id) ?? editing)
   editing = null
   if (!b) return
-  if (editor.returnValue === 'delete') { data.blocks = data.blocks.filter(x => x !== b); return commit() }
+  if (editor.returnValue === 'delete') { data.blocks = data.blocks.filter(x => x.id !== b.id); return commit() }
   if (editor.returnValue !== 'save') return
   const start = fromHhmm(field('start').value)
   let end = fromHhmm(field('end').value)
@@ -561,7 +596,7 @@ editor.addEventListener('close', () => {
     mode: field('mode').value as Mode, approx: field('approx').checked, tbd: field('tbd').checked,
     todo: field('todo').checked, skipped: field('skipped').checked, note: field('note').value.trim() || undefined,
   })
-  if (!data.blocks.includes(b)) data.blocks.push(b)
+  if (!data.blocks.some(x => x.id === b.id)) data.blocks.push(b)
   commit()
 })
 
@@ -573,7 +608,7 @@ const sField = (n: string) => stForm.elements.namedItem(n) as HTMLInputElement
 function renderCats() {
   $('#cat-list').innerHTML = data.cats.map(c => `
     <li data-cat="${c.id}">
-      <input type="color" value="${c.color}" aria-label="Colour for ${esc(c.name)}">
+      <input type="color" value="${esc(c.color)}" aria-label="Colour for ${esc(c.name)}">
       <input value="${esc(c.name)}" aria-label="Category name">
       <button type="button" class="t-del" aria-label="Delete ${esc(c.name)}" ${data.cats.length < 2 ? 'disabled' : ''}><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
     </li>`).join('')
@@ -655,13 +690,7 @@ let popDate = '', popFrom: HTMLElement | null = null
 // Closing (Escape, a click outside, Open day) shrinks a copy of the popover back into its day.
 dayPop.addEventListener('beforetoggle', e => {
   if ((e as ToggleEvent).newState !== 'closed') return
-  const copy = dayPop.cloneNode(true) as HTMLElement
-  copy.removeAttribute('id')
-  copy.removeAttribute('popover')
-  copy.inert = true
-  const r = dayPop.getBoundingClientRect()
-  Object.assign(copy.style, { position: 'fixed', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, zIndex: '50' })
-  document.body.append(copy)
+  const copy = freeze(dayPop)
   const back = popFrom?.dataset.day ? document.querySelector(`#main .cell[data-day="${popFrom.dataset.day}"]`) : null
   morphClose(copy, back).then(() => copy.remove())
 })
@@ -825,14 +854,14 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   const t = e.target as HTMLInputElement
   const block = t.closest<HTMLElement>('.block')
-  if (block && t.matches('.tick')) { find(block.dataset.id!).done = t.checked; commit(); return ticked(`.block[data-id="${block.dataset.id}"]`, 'strong', t.checked) }
+  if (block && t.matches('.tick')) { find(block.dataset.id!).done = t.checked; commit(); return ticked(`.block[data-id="${block.dataset.id}"]`, t.checked) }
   const li = t.closest<HTMLElement>('[data-task]')
-  if (li && t.type === 'checkbox') { data.tasks.find(x => x.id === li.dataset.task)!.done = t.checked; commit(); ticked(`[data-task="${li.dataset.task}"]`, '.t-title', t.checked) }
+  if (li && t.type === 'checkbox') { data.tasks.find(x => x.id === li.dataset.task)!.done = t.checked; commit(); ticked(`[data-task="${li.dataset.task}"]`, t.checked) }
 })
 
 // Ticking something off: the box bounces, sparks fly in the plan's colour, the card settles and
 // a line draws through the title.
-function ticked(row: string, _text: string, done: boolean) {
+function ticked(row: string, done: boolean) {
   const el = document.querySelector<HTMLElement>(row)
   const box = el?.querySelector('input[type=checkbox]')
   if (!el || !box) return
@@ -1011,7 +1040,11 @@ acct.addEventListener('click', async e => {
   if (!t.id || t.tagName !== 'BUTTON') return
   if (t.id === 'sign-out') {
     t.disabled = true
-    await sync.signOut()
+    try { await sync?.signOut() } catch {
+      // Nothing is cleared until the account has the latest copy.
+      t.disabled = false
+      return say('Couldn’t reach your account, so nothing was signed out. Check your connection and try again.')
+    }
     data = { ...seed(), blocks: [], tasks: [], settings: data.settings, cats: data.cats }
     save()
     render()
@@ -1022,30 +1055,33 @@ acct.addEventListener('click', async e => {
   if (t.id === 'set-pass') {
     const pass = val('acct-new-pass')
     if (pass.length < 6) return say('Use at least 6 characters.')
-    const { error } = await setPassword(pass)
+    const { error } = await (await auth).setPassword(pass)
     if (error?.name === 'AuthSessionMissingError') { shownAs = null; showAccount('off'); return say('Your sign-in on this device has expired. Sign in again.') }
     return say(error ? `Couldn’t set it: ${esc(error.message)}` : 'Password set. Use it to sign in on your other devices.')
   }
   const email = val('acct-email'), pass = val('acct-pass')
   if (!/^\S+@\S+\.\S+$/.test(email)) return say('Enter your email first.')
   if (t.id === 'send-link') {
-    const { error } = await sendLink(email)
+    const { error } = await (await auth).sendLink(email)
     return say(error ? `Couldn’t send the link: ${esc(error.message)}` : `Check <b>${esc(email)}</b> and tap the link to sign in.`)
   }
   if (pass.length < 6) return say('Passwords are at least 6 characters.')
   t.disabled = true
-  const { data: r, error } = await (t.id === 'sign-up' ? signUp(email, pass) : signIn(email, pass))
+  const a = await auth
+  const { data: r, error } = await (t.id === 'sign-up' ? a.signUp(email, pass) : a.signIn(email, pass))
   t.disabled = false
   if (error) return say(/invalid login/i.test(error.message) ? 'That email and password don’t match. New here? Press Create account.' : esc(error.message))
   if (!r.session) say(`Check <b>${esc(email)}</b> to confirm your account, then sign in.`)
 })
 showAccount('off')
-const sync = startSync(() => data, d => {
-  data = d
-  localStorage.setItem(KEY, JSON.stringify(data))
-  applyTheme()
-  render()
-}, showAccount)
+auth.then(a => {
+  sync = a.startSync(() => data, d => {
+    data = d
+    localStorage.setItem(KEY, JSON.stringify(data))
+    applyTheme()
+    render()
+  }, showAccount, merge)
+}).catch(() => showAccount('error')) // offline first open: the calendar still works locally
 
 // ---------- import ----------
 // Events from another calendar come in as Fixed plans. Importing the same file again only adds
@@ -1095,7 +1131,8 @@ function checkReminders() {
   const lead = data.settings.remind
   if (!lead || !('Notification' in window) || Notification.permission !== 'granted') return
   const today = iso(new Date()), now = nowMin()
-  const sent: string[] = JSON.parse(localStorage.getItem(REMINDED) ?? '[]').filter((k: string) => k.includes(`@${today}@`))
+  let sent: string[] = []
+  try { sent = (JSON.parse(localStorage.getItem(REMINDED) ?? '[]') as string[]).filter(k => k.includes(`@${today}@`)) } catch { /* corrupt: start the day over */ }
   for (const b of data.blocks) {
     const key = `${b.id}@${b.date}@${b.start}`
     if (b.date !== today || b.done || b.skipped || b.tbd || !b.title || sent.includes(key)) continue
@@ -1116,6 +1153,6 @@ render()
 focusNow()
 if (!data.updated) save()
 if (!data.settings.seenGuide) guide.showPopover()
-setInterval(() => { if (!drag && !armed && !document.querySelector('dialog[open]')) render() }, 30_000)
+setInterval(() => { if (!drag && !document.querySelector('dialog[open]')) render() }, 30_000)
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js')

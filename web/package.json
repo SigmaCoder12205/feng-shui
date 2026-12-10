@@ -6,7 +6,7 @@
     "dev": "vite --host",
     "build": "tsc && vite build",
     "preview": "vite preview --host",
-    "test": "TZ=Europe/London node --test src/shift.test.ts src/ics.test.ts"
+    "test": "TZ=Europe/London node --test src/shift.test.ts src/ics.test.ts src/merge.test.ts src/gaps.test.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

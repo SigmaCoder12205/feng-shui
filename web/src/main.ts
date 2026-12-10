@@ -6,11 +6,14 @@ import Lenis from 'lenis'
 import 'lenis/dist/lenis.css'
 import { calm, exit, fluid, tactile } from './motion.ts'
 import { calendarTexts, importWindow, parseIcs } from './ics.ts'
-import { burst, kinetic, liquidInk, morphClose, morphOpen, morphReset, startPointerFx } from './kinetic.ts'
+import { burst, freeze, kinetic, liquidInk, morphClose, morphOpen, morphReset, settleFx, startPointerFx } from './kinetic.ts'
+import { choose, enhance, refresh } from './menu.ts'
+import { fit, gaps } from './gaps.ts'
 import './style.css'
 import tokens from '../../shared/tokens.json'
 import { delay, MIN_LENGTH, type Answer, type Mode } from './shift.ts'
 import type { Status } from './sync.ts'
+import { merge } from './merge.ts'
 
 interface Block {
   id: string; date: string; start: number; end: number; mode: Mode
@@ -23,13 +26,16 @@ interface Cat { id: string; name: string; color: string }
 type Theme = keyof typeof tokens.themes
 interface Settings { remind?: number; dayStart: number; dayEnd: number; theme: Theme; accent: string; hidden?: string[]; railClosed?: boolean; seenGuide?: boolean }
 type Slot = Pick<Block, 'title' | 'cat' | 'start' | 'end' | 'mode' | 'note'>
-interface Data { blocks: Block[]; tasks: Task[]; cats: Cat[]; settings: Settings; copied?: { from: string; items: Slot[] }; updated?: number }
+interface Data { blocks: Block[]; tasks: Task[]; cats: Cat[]; settings: Settings; copied?: { from: string; items: Slot[] }; updated?: number; gone?: Record<string, number> }
 type View = 'day' | 'week' | 'month' | 'year'
+type Page = 'settings' | 'account'
 
 const KEY = 'fengshui:v1'
 const HOUR = 80 // px per hour on the timeline
 const SNAP = 5 // minutes
 const DURS = [15, 30, 45, 60, 90, 120]
+// The usual lengths plus `m`, so a typed length like 1h 20m can still show as picked.
+const dursWith = (m: number) => [...new Set([...DURS, m])].sort((a, b) => a - b)
 
 // ---------- helpers ----------
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector(s) as T
@@ -119,20 +125,6 @@ function closeDialog(d: HTMLDialogElement, value: string) {
   morphReset(d)
   morphClose(copy, sel ? document.querySelector(sel) : null).then(() => copy.remove())
 }
-/** An inert, fixed copy of a panel exactly where it sits now, typed values and all. */
-function freeze(panel: HTMLElement) {
-  const r = panel.getBoundingClientRect()
-  const copy = panel.cloneNode(true) as HTMLElement
-  for (const x of [copy, ...copy.querySelectorAll('[id]')]) x.removeAttribute('id')
-  copy.removeAttribute('popover')
-  copy.inert = true
-  const from = panel.querySelectorAll<HTMLInputElement>('input, select, textarea'), to = copy.querySelectorAll<HTMLInputElement>('input, select, textarea')
-  from.forEach((x, i) => { to[i].value = x.value; to[i].checked = x.checked })
-  Object.assign(copy.style, { position: 'fixed', inset: 'auto', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, margin: '0', zIndex: '60' })
-  if (calm.matches) copy.hidden = true
-  document.body.append(copy)
-  return copy
-}
 // Dialog forms and Escape close through the animation instead of snapping shut.
 for (const d of document.querySelectorAll('dialog')) {
   d.querySelector('form')!.addEventListener('submit', e => {
@@ -183,13 +175,6 @@ function load(): Data {
 }
 
 let data = load()
-// Two copies of the calendar folded together: everything in `keep`, plus whatever only `add`
-// has. Used when another device wrote first, and when a used device signs in for the first time.
-function merge(keep: Data, add: Data): Data {
-  // The starter examples a new device shows never get copied into an account.
-  const union = <X extends { id: string }>(a: X[], b: X[] = []) => [...a, ...b.filter(x => !x.id.startsWith('sample-') && !a.some(y => y.id === x.id))]
-  return { ...keep, blocks: union(keep.blocks, add.blocks), tasks: union(keep.tasks, add.tasks), cats: union(keep.cats, add.cats) }
-}
 // Accounts and sync (Supabase, most of the download) load in their own file after the calendar
 // has drawn, so the app opens at full speed and works offline without them.
 const auth = import('./sync.ts')
@@ -201,6 +186,8 @@ const save = () => {
   sync?.changed()
 }
 const commit = () => { save(); withFlip(render) }
+// Remember deletions so a device that still has the item can't bring it back through sync.
+const bury = (id: string) => { (data.gone ??= {})[id] = Date.now() }
 const find = (id: string) => data.blocks.find(b => b.id === id)!
 const cat = (id: string): Cat => {
   const c = data.cats.find(c => c.id === id)
@@ -217,6 +204,7 @@ let miniMonth = new Date(cursor.getFullYear(), cursor.getMonth(), 1)
 let range = { from: 6, to: 23 } // hours shown on the current timeline
 let armed: string | null = null // task picked up by tap, waiting to be placed
 let navDir = 0 // direction of the current move through time, for the header roll
+let page: Page | null = null // Settings or Account, shown in place of the calendar
 // Tapping through days quickly: within this window each step skips the big transitions and just
 // swaps, so the app keeps up with the finger instead of queueing animations.
 let lastNav = 0, navQuick = false
@@ -230,6 +218,7 @@ const remeasure = () => { measuring ||= requestAnimationFrame(() => { measuring 
 const lenis = new Lenis({ wrapper: $('#main'), content: $('#main'), autoRaf: true, lerp: 0.12, smoothWheel: !calm.matches })
 const poolLenis = new Lenis({ wrapper: $('#pool'), content: $('#pool'), autoRaf: true, lerp: 0.12, smoothWheel: !calm.matches })
 lenis.on('scroll', ({ velocity }: Lenis) => {
+  if (document.querySelector('.pulled')) settleFx() // scrolling: magnets let go
   const g = document.querySelector<HTMLElement>('#main .gutter')
   if (g && !calm.matches) g.style.transform = velocity ? `skewY(${Math.max(-4, Math.min(4, velocity * 0.12)).toFixed(2)}deg)` : ''
 })
@@ -266,23 +255,26 @@ function renderHeader() {
   const ws = weekStart(cursor), we = addDays(ws, 6)
   const opt = (o: Intl.DateTimeFormatOptions, d = cursor) => d.toLocaleDateString([], o)
   const [num, top, sub] =
+    page === 'settings' ? ['', 'Settings', 'Make it yours'] :
+    page === 'account' ? ['', 'Account', 'Your calendar on every device'] :
     view === 'day' ? [String(cursor.getDate()).padStart(2, '0'), opt({ weekday: 'long' }), opt({ month: 'long', year: 'numeric' })] :
     view === 'week' ? [`W${weekNo(ws)}`, iso(ws) === iso(weekStart(new Date())) ? 'This week' : `Week of ${opt({ day: 'numeric', month: 'short' }, ws)}`, opt({ month: 'long', year: 'numeric' }, we)] :
     view === 'month' ? [opt({ month: 'short' }), opt({ month: 'long' }), String(cursor.getFullYear())] :
     [String(cursor.getFullYear()).slice(2), String(cursor.getFullYear()), `${data.blocks.filter(b => b.date.startsWith(`${cursor.getFullYear()}-`)).length} planned`]
   const title = $('#title')
   // In day view the header opens this day's quick menu (add, copy, paste).
-  if (view === 'day') Object.assign(title.dataset, { day: iso(cursor) }); else delete title.dataset.day
-  title.tabIndex = view === 'day' ? 0 : -1
-  title.title = view === 'day' ? 'Tap to add, copy or paste this day' : ''
-  title.setAttribute('role', view === 'day' ? 'button' : 'heading')
+  const dayMenu = view === 'day' && !page
+  if (dayMenu) Object.assign(title.dataset, { day: iso(cursor) }); else delete title.dataset.day
+  title.tabIndex = dayMenu ? 0 : -1
+  title.title = dayMenu ? 'Tap to add, copy or paste this day' : ''
+  title.setAttribute('role', dayMenu ? 'button' : 'heading')
   if (!title.firstChild) title.innerHTML = '<span class="num"></span><span class="sub"><b></b><span></span></span>'
   kinetic(title.querySelector('.num')!, num, navDir, navQuick)
   kinetic(title.querySelector('.sub b')!, top, navDir, navQuick)
   kinetic(title.querySelector('.sub > span')!, sub, navDir, navQuick)
   document.querySelectorAll<HTMLElement>('[data-view]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === view)))
   $('#pool-toggle').textContent = `Tasks ${data.tasks.filter(t => !t.done).length}`
-  moveInk()
+  if (!page) moveInk() // the tabs are hidden on a page; measuring them there would throw the pill off
 }
 
 function timeline(days: Date[]) {
@@ -307,13 +299,39 @@ function timeline(days: Date[]) {
     <div class="lines" aria-hidden="true">${lines}</div>
     <div class="gutter">${Array.from({ length: to - from }, (_, i) =>
       `<span style="top:${px(i * 60)}px">${hourLabel(from + i)}</span>`).join('')}</div>
-    ${dates.map(d => column(d, bs.filter(b => b.date === d), d === today)).join('')}
-  </div>`
+    ${dates.map(d => column(d, bs.filter(b => b.date === d), d === today, days.length === 1)).join('')}
+  </div>${days.length === 1 ? summary(dates[0]) : ''}`
 }
 
 const PIN = '<svg class="pin" viewBox="0 0 16 16" aria-label="Fixed time"><path d="M10 1l5 5-2 1-3 3 .5 3.5L9 15 6 12l-4 4-1-1 4-4-3-3 1.5-1.5L6 7l3-3z"/></svg>'
+// Every block says how it reacts to lateness, even when too small for the mode label.
+const GLYPH: Record<Mode, string> = {
+  pinned: PIN,
+  ask: '<svg class="pin glyph" viewBox="0 0 16 16" aria-label="Asks you"><path d="M6 6a2 2 0 1 1 3 1.7c-.6.4-1 .8-1 1.6M8 12v.01"/></svg>',
+  shift: '<svg class="pin glyph" viewBox="0 0 16 16" aria-label="Flexible"><path d="M8 3.5v8M4.5 8.5 8 12l3.5-3.5"/></svg>',
+}
 
-function column(date: string, bs: Block[], isToday: boolean) {
+// Under the day: how much open time is left and where, each gap one tap from holding a task.
+function summary(date: string) {
+  const bs = data.blocks.filter(b => b.date === date)
+  const isToday = date === iso(new Date())
+  const free = gaps(bs, dayFrom(date), data.settings.dayEnd * 60).filter(([s, e]) => e - s >= 15)
+  const total = free.reduce((n, [s, e]) => n + e - s, 0)
+  const planned = bs.filter(b => !b.skipped).length, done = bs.filter(b => b.done).length, skipped = bs.length - planned
+  const facts = [planned && `${planned} planned`, done && `${done} done`, skipped && `${skipped} skipped`].filter(Boolean).join(' · ')
+  const open = data.tasks.filter(t => !t.done)
+  return `<section class="summary" aria-label="Open time">
+    <header><h2>${isToday ? 'Rest of today' : 'Open time'}</h2><p>${total ? `<b>${span(total)}</b> free` : '<b>Fully booked</b>'}${facts ? ` · ${facts}` : ''}</p></header>
+    ${free.length ? `<ul class="gaps">${free.map(([s, e]) => `<li>
+      <span class="b-time">${clock(s)} – ${clock(e)}</span><em>${span(e - s)}</em>
+      ${open.some(t => t.dur <= e - s) ? `<button class="gap-fit" data-gap="${s}" data-len="${e - s}" data-date="${date}">Fit a task</button>` : ''}
+    </li>`).join('')}</ul>` : `<p class="empty">No open time left${isToday ? ' today' : ''}. Running over? The dock shifts your flexible plans.</p>`}
+  </section>`
+}
+// Free time starts at the day's start, or now if that's later today (rounded to 5 minutes).
+const dayFrom = (date: string) => Math.max(data.settings.dayStart * 60, date === iso(new Date()) ? Math.ceil(nowMin() / 5) * 5 : 0)
+
+function column(date: string, bs: Block[], isToday: boolean, single = false) {
   const pos = lanes(bs)
   const base = range.from * 60
   const n = nowMin()
@@ -336,10 +354,11 @@ function column(date: string, bs: Block[], isToday: boolean) {
          ${len < 75 ? '' : `<div class="b-foot">${b.note && len >= 105 ? `<p class="note">${esc(b.note)}</p>` : ''}<span class="meta"><span class="mode m-${b.mode}" title="${MODE_HINT[b.mode]}">${MODE_LABEL[b.mode]}</span>${esc(cat(b.cat).name)}</span></div>`}`
       return `<div class="${cls}" data-id="${b.id}" data-cat="${b.cat}" title="${esc(b.title) || 'Open time'}, ${MODE_LABEL[b.mode].toLowerCase()}. Click to edit, drag to move." style="--c:${cat(b.cat).color};--p:${prog}%;top:${px(b.start - base)}px;height:${px(len)}px;left:${p.lane / p.of * 100}%;width:${100 / p.of}%">
         <div class="b-body">${body}</div>
-        ${b.mode === 'pinned' && (size !== 'rich' || len < 75) ? PIN : ''}
+        ${size !== 'rich' || len < 75 ? GLYPH[b.mode] : ''}
         <i class="grip" aria-hidden="true"></i>
       </div>`
     }).join('')}
+    ${single && !bs.length ? `<p class="day-empty" style="top:${px(Math.max(isToday ? n : 0, data.settings.dayStart * 60) - base) + 24}px">Nothing planned. Tap any time to add a plan.</p>` : ''}
     ${isToday && n >= base && n < range.to * 60 ? `<div class="now" style="top:${px(n - base)}px"><span>${clock(n)}</span></div>` : ''}
   </div>`
 }
@@ -433,7 +452,7 @@ function renderDock() {
       next ? `Free until <em>${clock(next.start)}</em>` : 'Nothing else today'}</span></p>
     <i class="sep"></i>
     <div class="late" role="group" aria-label="Running late: push your flexible plans back">
-      <span title="Push your flexible plans back">Running late?</span>${[5, 10, 15, 30].map(m => `<button data-late="${m}" title="${cur ? `Push the rest of today back ${m} minutes` : 'Works while something is happening'}" ${cur ? '' : 'disabled'}>+${m}m</button>`).join('')}
+      <span title="Push your flexible plans back">Running late?</span>${[5, 10, 15].map(m => `<button data-late="${m}" title="${cur ? `Push the rest of today back ${m} minutes` : 'Works while something is happening'}" ${cur ? '' : 'disabled'}>+${m}m</button>`).join('')}<button data-late-more title="Push back by more" ${cur ? '' : 'disabled'}>More</button>
     </div>
     <i class="sep"></i>
     <button data-act="next" class="dock-btn" title="Finish what’s on now and start the next thing" ${next ? '' : 'disabled'}>Start next now</button>
@@ -446,29 +465,34 @@ function renderPool() {
     <li class="task${t.done ? ' done' : ''}${armed === t.id ? ' armed' : ''}" draggable="true" data-task="${t.id}" style="--c:${cat(t.cat).color}">
       <input type="checkbox" ${t.done ? 'checked' : ''} aria-label="Done">
       <span class="t-title">${esc(t.title)}</span>
-      <span class="t-dur">${span(t.dur)}</span>
+      <button class="t-dur" data-dur aria-label="${span(t.dur)}, change how long it takes">${span(t.dur)}</button>
+      ${t.done ? '' : `<button class="t-fit" title="Put it in the next open time">Fit</button>`}
       <button class="t-del" aria-label="Delete ${esc(t.title)}"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
     </li>`
   const group = (label: string, ts: Task[]) => ts.length ? `<section class="group"><h3>${label}<em>${ts.length}</em></h3><ul>${ts.map(row).join('')}</ul></section>` : ''
   $('#tasks').innerHTML =
     group('Quick, 30 min or less', open.filter(t => t.dur <= 30)) +
     group('Longer', open.filter(t => t.dur > 30)) +
-    group('Done', done) || '<p class="empty">No tasks yet. Type one above and press Enter.</p>'
+    group('Done', done) || '<p class="empty">No tasks yet. Add things you want to get to, then drag one onto your day or press Fit.</p>'
   $('#pool-count').textContent = `${open.length} to do`
   renderChips()
 }
 
+// The quick-add chips are menus over hidden selects; typed "1h #gym" moves them too.
 function renderChips() {
-  const c = cat(draft.cat)
-  $('#q-dur').innerHTML = `<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 5v3l2 1.5"/></svg>${span(draft.dur)}`
-  $('#q-cat').innerHTML = `<i class="sw" style="--c:${c.color}"></i>${esc(c.name)}`
+  const dur = $<HTMLSelectElement>('#q-dur'), qc = $<HTMLSelectElement>('#q-cat')
+  dur.innerHTML = dursWith(draft.dur).map(m => `<option value="${m}"${m === draft.dur ? ' selected' : ''}>${span(m)}</option>`).join('')
+  qc.innerHTML = catOptions(draft.cat)
+  refresh(dur)
+  refresh(qc)
 }
 
 function catOptions(selected?: string) {
-  return data.cats.map(c => `<option value="${c.id}"${c.id === selected ? ' selected' : ''}>${esc(c.name)}</option>`).join('')
+  return data.cats.map(c => `<option value="${c.id}" data-color="${esc(c.color)}"${c.id === selected ? ' selected' : ''}>${esc(c.name)}</option>`).join('')
 }
 
 function focusNow() {
+  lenis.resize() // #main may just have come back from behind a page, with Lenis holding its hidden size
   if (view !== 'day' && view !== 'week') return lenis.scrollTo(0, { immediate: true, force: true })
   const today = iso(new Date())
   const inView = view === 'day' ? iso(cursor) === today : iso(weekStart(cursor)) === iso(weekStart(new Date()))
@@ -503,13 +527,34 @@ function placeTask(id: string, date: string, start: number) {
   if (!t) return
   data.blocks.push({ id: uid(), date, start, end: start + t.dur, mode: 'shift', title: t.title, cat: t.cat,
     approx: false, tbd: false, todo: true, done: t.done, skipped: false })
-  data.tasks = data.tasks.filter(x => x !== t)
+  data.tasks = data.tasks.filter(x => x !== t); bury(t.id)
   armed = null
   document.body.classList.remove('pool-open')
   save()
   render()
   const el = $(`.block[data-id="${data.blocks.at(-1)!.id}"]`)
   if (el && !calm.matches) animate(el, { opacity: [0, 1], scale: [0.96, 1] }, fluid)
+}
+
+// "Fit": the task goes into the first open time long enough for it, on the day on screen (or
+// today, from now on, when the screen shows more than one day).
+function fitTask(id: string) {
+  const t = data.tasks.find(x => x.id === id)
+  if (!t) return
+  const date = view === 'day' ? iso(cursor) : iso(new Date())
+  const at = fit(data.blocks.filter(b => b.date === date), t.dur, dayFrom(date), data.settings.dayEnd * 60)
+  if (at === undefined) return poolNote(`No ${span(t.dur)} gap left ${date === iso(new Date()) ? 'today' : 'that day'}.`)
+  if (view !== 'day') { view = 'day'; cursor = parse(date) }
+  placeTask(id, date, at)
+  const el = document.querySelector<HTMLElement>(`#main .block[data-id="${data.blocks.at(-1)!.id}"]`)
+  if (el) lenis.scrollTo(el, { offset: -160 })
+}
+let noteTimer = 0
+function poolNote(msg: string) {
+  const p = $('#pool-note')
+  p.textContent = msg
+  clearTimeout(noteTimer)
+  noteTimer = window.setTimeout(() => { p.textContent = '' }, 4000)
 }
 
 const minuteAt = (col: HTMLElement, y: number) =>
@@ -551,12 +596,8 @@ quick.addEventListener('submit', e => {
   const li = $(`[data-task="${data.tasks.at(-1)!.id}"]`)
   if (li && !calm.matches) animate(li, { opacity: [0, 1], y: [-6, 0] }, fluid)
 })
-$('#q-dur').addEventListener('click', () => { draft.dur = DURS[(DURS.indexOf(draft.dur) + 1) % DURS.length] ?? 30; renderChips() })
-$('#q-cat').addEventListener('click', () => {
-  const i = data.cats.findIndex(c => c.id === draft.cat)
-  draft.cat = data.cats[(i + 1) % data.cats.length].id
-  renderChips()
-})
+$('#q-dur').addEventListener('change', e => { draft.dur = +(e.target as HTMLSelectElement).value })
+$('#q-cat').addEventListener('change', e => { draft.cat = (e.target as HTMLSelectElement).value })
 
 // ---------- editor ----------
 const editor = $<HTMLDialogElement>('#editor')
@@ -576,6 +617,7 @@ function openEditor(b: Block, from?: Element | DOMRect | null) {
   field('date').value = b.date
   field('mode').value = b.mode
   field('note').value = b.note ?? ''
+  for (const n of ['cat', 'mode']) refresh(field(n))
   for (const k of ['approx', 'tbd', 'todo', 'skipped'] as const) field(k).checked = b[k]
   openDialog(editor, from)
 }
@@ -586,7 +628,7 @@ editor.addEventListener('close', () => {
   const b = editing && (data.blocks.find(x => x.id === editing!.id) ?? editing)
   editing = null
   if (!b) return
-  if (editor.returnValue === 'delete') { data.blocks = data.blocks.filter(x => x.id !== b.id); return commit() }
+  if (editor.returnValue === 'delete') { data.blocks = data.blocks.filter(x => x.id !== b.id); bury(b.id); return commit() }
   if (editor.returnValue !== 'save') return
   const start = fromHhmm(field('start').value)
   let end = fromHhmm(field('end').value)
@@ -601,8 +643,9 @@ editor.addEventListener('close', () => {
 })
 
 // ---------- settings ----------
-const settings = $<HTMLDialogElement>('#settings')
+const settings = $('#settings')
 const stForm = settings.querySelector('form')!
+stForm.addEventListener('submit', e => e.preventDefault()) // Enter in a field must not reload the app
 const sField = (n: string) => stForm.elements.namedItem(n) as HTMLInputElement
 
 function renderCats() {
@@ -641,7 +684,8 @@ function openSettings() {
   $('#import-note').textContent = ''
   remindNote()
   renderCats()
-  openDialog(settings)
+  for (const n of ['theme', 'dayStart', 'dayEnd']) refresh(sField(n))
+  openPage('settings')
 }
 
 stForm.addEventListener('input', e => {
@@ -666,7 +710,7 @@ stForm.addEventListener('click', e => {
   else if (t.id === 'cat-add') data.cats.push({ id: uid(), name: 'New category', color: '#7AA6A1' })
   else if (t.matches('[data-cat] .t-del')) {
     const id = t.closest<HTMLElement>('[data-cat]')!.dataset.cat!
-    data.cats = data.cats.filter(c => c.id !== id)
+    data.cats = data.cats.filter(c => c.id !== id); bury(id)
     for (const x of [...data.blocks, ...data.tasks]) if (x.cat === id) x.cat = data.cats[0].id
     if (draft.cat === id) draft.cat = data.cats[0].id
   } else return
@@ -674,6 +718,66 @@ stForm.addEventListener('click', e => {
   applyTheme()
   save()
   render()
+})
+
+// ---------- pages ----------
+// Settings and Account take the calendar's place, with a back button that matches the browser's
+// and the phone's own Back.
+const pageEls: Record<Page, HTMLElement> = { settings, account: $('#account-page') }
+const pageLenis = new Map<Page, Lenis>()
+function showPage(p: Page | null) {
+  page = p
+  if (p) document.body.dataset.page = p; else delete document.body.dataset.page
+  for (const [k, el] of Object.entries(pageEls)) el.hidden = k !== p
+  $('#page-back').hidden = !p
+}
+function openPage(p: Page) {
+  if (page === p) return
+  const fast = rapid()
+  lastNav = performance.now()
+  if (dayPop.matches(':popover-open')) dayPop.hidePopover()
+  history[page ? 'replaceState' : 'pushState']({ page: p }, '', `#${p}`)
+  showPage(p)
+  navDir = 1; navQuick = fast
+  renderHeader()
+  navDir = 0; navQuick = false
+  const el = pageEls[p]
+  if (!pageLenis.has(p)) pageLenis.set(p, new Lenis({ wrapper: el, content: el.firstElementChild as HTMLElement, autoRaf: true, lerp: 0.12, smoothWheel: !calm.matches }))
+  pageLenis.get(p)!.scrollTo(0, { immediate: true, force: true })
+  if (calm.matches) animate(el, { opacity: [0, 1] }, { duration: 0.12 })
+  else if (!fast) animate(el, { opacity: [0, 1], x: [32, 0] }, fluid)
+}
+/** Back to the calendar. When the page added a history entry, this goes through history so the
+ *  browser's Back stays in step; the `popstate` that follows lands back here. */
+function closePage() {
+  if (!page) return
+  if (history.state?.page) return history.back()
+  const fast = rapid()
+  lastNav = performance.now()
+  showPage(null)
+  navDir = -1; navQuick = fast
+  render()
+  navDir = 0; navQuick = false
+  focusNow()
+  enter(-1, fast)
+}
+// A link or typed address ending #settings or #account opens that page, with Back leading home.
+function openFromHash() {
+  const p = location.hash.slice(1)
+  if (p !== 'settings' && p !== 'account') return false
+  history.replaceState(null, '', location.pathname + location.search)
+  if (p === 'settings') openSettings(); else openPage('account')
+  return true
+}
+addEventListener('popstate', () => {
+  const p = history.state?.page as Page | undefined
+  if (!p) return void (openFromHash() || closePage())
+  showPage(p)
+  renderHeader()
+})
+$('#page-back').addEventListener('click', closePage)
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && page && !document.querySelector('dialog[open], :popover-open')) closePage()
 })
 
 // "Today" lands with a small bounce on today's marker, so you see where you jumped to.
@@ -713,7 +817,7 @@ function renderDayPop() {
       ${data.copied && data.copied.from !== popDate ? `<button type="button" data-paste>Paste ${parse(data.copied.from).toLocaleDateString([], { weekday: 'long' })}’s plans</button>` : ''}
     </div>` : ''}`
 }
-$('#title').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && view === 'day') { e.preventDefault(); openDay($('#title'), iso(cursor)) } })
+$('#title').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && $('#title').dataset.day) { e.preventDefault(); openDay($('#title'), iso(cursor)) } })
 const slot = (b: Slot): Slot => ({ title: b.title, cat: b.cat, start: b.start, end: b.end, mode: b.mode, ...(b.note ? { note: b.note } : {}) })
 // Copy a day, then paste it onto any other day. The copy is kept (and synced), so a good day can
 // be pasted again and again, like a template.
@@ -767,6 +871,8 @@ document.addEventListener('click', e => {
   const t = e.target as HTMLElement
   const go = (fn: () => void, dir = 0) => {
     if (dayPop.matches(':popover-open')) dayPop.hidePopover()
+    // Picking a date in the sidebar while Settings is open goes straight to the calendar.
+    if (page) { showPage(null); if (history.state?.page) history.back() }
     const fast = rapid()
     lastNav = performance.now()
     fn()
@@ -779,7 +885,7 @@ document.addEventListener('click', e => {
     focusNow()
     enter(dir, fast)
   }
-  const el = t.closest<HTMLElement>('[data-view],[data-nav],[data-goto],[data-day],[data-edit],[data-month],[data-mini],[data-filter],[data-late],[data-act],#settings-open,#settings-open-sm,#pool-toggle,#rail-toggle')
+  const el = t.closest<HTMLElement>('[data-view],[data-nav],[data-goto],[data-day],[data-edit],[data-month],[data-mini],[data-filter],[data-late],[data-late-more],[data-gap],[data-act],#settings-open,#settings-open-sm,#account-open,#account-open-sm,#pool-toggle,#rail-toggle')
   if (el?.dataset.day) return openDay(el, el.dataset.day)
   if (el?.dataset.edit) {
     const b = find(el.dataset.edit), from = el.getBoundingClientRect() // measured before the popover goes
@@ -811,6 +917,17 @@ document.addEventListener('click', e => {
     return void animate(going, { opacity: 0, scale: 0.94 }, exit).then(commit)
   }
   if (el?.dataset.late) { const { cur } = live(); if (cur) runDelay(cur.id, +el.dataset.late); return }
+  if (el?.matches('[data-late-more]')) {
+    return void choose(el, [20, 30, 45, 60, 90].map(m => ({ value: String(m), text: `+${span(m)}` })))
+      .then(m => { const { cur } = live(); if (m && cur) runDelay(cur.id, +m) })
+  }
+  if (el?.dataset.gap) {
+    // An open gap under the day: pick a task short enough and it lands at the gap's start.
+    const { gap, len, date } = el.dataset
+    const fits = data.tasks.filter(x => !x.done && x.dur <= +len!)
+    return void choose(el, fits.map(x => ({ value: x.id, text: x.title, hint: span(x.dur), color: cat(x.cat).color })))
+      .then(id => { if (id) placeTask(id, date!, +gap!) })
+  }
   if (el?.dataset.act) {
     const { cur, next } = live(), n = nowMin()
     if (el.dataset.act === 'next' && next) {
@@ -822,6 +939,7 @@ document.addEventListener('click', e => {
     return commit()
   }
   if (el?.id === 'settings-open' || el?.id === 'settings-open-sm') return openSettings()
+  if (el?.id === 'account-open' || el?.id === 'account-open-sm') return openPage('account')
   if (el?.id === 'pool-toggle') return document.body.classList.toggle('pool-open')
   if (el?.id === 'rail-toggle') {
     data.settings.railClosed = !document.body.classList.contains('rail-closed')
@@ -834,7 +952,14 @@ document.addEventListener('click', e => {
   const li = t.closest<HTMLElement>('[data-task]')
   if (li) {
     const id = li.dataset.task!
-    if (t.closest('.t-del')) { data.tasks = data.tasks.filter(x => x.id !== id); return commit() }
+    if (t.closest('.t-del')) { data.tasks = data.tasks.filter(x => x.id !== id); bury(id); return commit() }
+    if (t.closest('.t-fit')) return fitTask(id)
+    const durBtn = t.closest<HTMLElement>('[data-dur]')
+    if (durBtn) {
+      const dur = data.tasks.find(x => x.id === id)?.dur
+      return void choose(durBtn, dursWith(dur ?? 30).map(m => ({ value: String(m), text: span(m), selected: m === dur })))
+        .then(v => { const task = data.tasks.find(x => x.id === id); if (v && task) { task.dur = +v; commit() } })
+    }
     if (t.matches('input')) return
     armed = armed === id ? null : id
     if (armed && matchMedia('(max-width: 760px)').matches) document.body.classList.remove('pool-open')
@@ -1008,71 +1133,140 @@ guide.addEventListener('toggle', e => {
 
 // ---------- account & sync ----------
 const acct = $('#account')
-const STATUS: Record<Status, string> = { off: '', syncing: 'Syncing…', synced: 'Synced to your account.', error: 'Couldn’t sync. It will try again when you’re back online.' }
+const STATUS: Record<Status, string> = { off: '', syncing: 'Syncing…', synced: 'Synced', offline: 'Offline. Changes sync when you’re back.', error: 'Couldn’t sync. Trying again soon.' }
 let shownAs: string | undefined | null = null // which account the panel shows; null forces a redraw
+let lastSync: number | undefined, acctMode: 'in' | 'up' | 'link' = 'in' // lastSync: minute of the day
 const val = (id: string) => ($(`#${id}`) as HTMLInputElement | null)?.value.trim() ?? ''
 const say = (html: string) => { $('#acct-msg').innerHTML = html }
+const EYE = '<button type="button" class="icon-btn eye" aria-pressed="false" aria-label="Show password"><svg viewBox="0 0 16 16"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2"/></svg></button>'
+const passField = (id: string, label: string, auto: string) => `
+  <label>${label}<span class="pw"><input type="password" id="${id}" autocomplete="${auto}" minlength="6" aria-describedby="${id}-err">${EYE}</span></label>
+  <small class="field-err" id="${id}-err" aria-live="polite"></small>`
+const SUBMIT = { in: 'Sign in', up: 'Create account', link: 'Email me a sign-in link' }
 
 // Only redraw when the account changes, so a sync tick never wipes what someone is typing.
 function showAccount(s: Status, email?: string) {
+  document.body.dataset.sync = email ? s : 'off'
+  if (s === 'synced') lastSync = nowMin()
   if (email !== shownAs) {
     shownAs = email
     acct.innerHTML = email
-      ? `<p>Signed in as <b>${esc(email)}</b>. <span id="acct-status"></span></p>
-         <p id="acct-msg"></p>
-         <details class="more"><summary>Change password</summary>
-           <div class="row"><input type="password" id="acct-new-pass" placeholder="New password" aria-label="New password" autocomplete="new-password" minlength="6"><button type="button" id="set-pass">Save password</button></div>
-         </details>
-         <button type="button" id="sign-out">Sign out</button>`
-      : `<p>Sign in to keep your calendar on all your devices.</p>
-         <input type="email" id="acct-email" placeholder="Email" aria-label="Email" autocomplete="email">
-         <input type="password" id="acct-pass" placeholder="Password (6 or more characters)" aria-label="Password" autocomplete="current-password">
-         <div class="row"><button type="button" id="sign-in" class="primary">Sign in</button><button type="button" id="sign-up">Create account</button></div>
-         <p id="acct-msg"></p>
-         <button type="button" id="send-link" class="link">No password? Email me a sign-in link</button>`
+      ? `<div class="acct-card">
+          <p class="acct-state"><i class="sync-dot" aria-hidden="true"></i><b id="acct-status"></b><span id="acct-when"></span></p>
+          <p>Signed in as <b>${esc(email)}</b>. Your calendar follows you to every device you sign in on.</p>
+          <p id="acct-msg" role="status"></p>
+        </div>
+        <details class="more acct-card"><summary>Change password</summary>
+          <form id="pass-form" novalidate>${passField('acct-new-pass', 'New password', 'new-password')}
+          <button class="primary">Save password</button></form>
+        </details>
+        <button type="button" id="sign-out" class="danger">Sign out</button>`
+      : `<div class="acct-card">
+          <p class="lead">Sign in to keep your calendar on all your devices. Everything works without an account too.</p>
+          <div class="seg" role="group" aria-label="How to sign in">
+            <button type="button" data-acct="in">Sign in</button><button type="button" data-acct="up">Create account</button><button type="button" data-acct="link">Email link</button>
+          </div>
+          <form id="acct-form" novalidate>
+            <label>Email <input type="email" id="acct-email" autocomplete="email" aria-describedby="acct-email-err"></label>
+            <small class="field-err" id="acct-email-err" aria-live="polite"></small>
+            <div id="acct-pass-wrap">${passField('acct-pass', 'Password', 'current-password')}</div>
+            <button class="primary" id="acct-submit"></button>
+            <p id="acct-msg" role="status"></p>
+          </form>
+        </div>`
+    if (!email) setAcctMode(acctMode)
   }
   const st = document.querySelector('#acct-status')
-  if (st) st.textContent = STATUS[s]
+  if (st) st.textContent = STATUS[s] || 'Signed in'
+  const when = document.querySelector('#acct-when')
+  if (when) when.textContent = lastSync === undefined ? '' : `Last synced ${clock(lastSync)}`
 }
+function setAcctMode(m: typeof acctMode) {
+  acctMode = m
+  for (const b of acct.querySelectorAll<HTMLElement>('[data-acct]')) b.setAttribute('aria-pressed', String(b.dataset.acct === m))
+  $('#acct-pass-wrap').hidden = m === 'link'
+  $('#acct-pass').setAttribute('autocomplete', m === 'up' ? 'new-password' : 'current-password')
+  $('#acct-submit').textContent = SUBMIT[m]
+  say('')
+}
+// Checks one field and says what's wrong right under it. True when it's fine.
+function check(input: HTMLInputElement | null) {
+  if (!input || input.closest('[hidden]')) return true
+  const v = input.value.trim(), email = input.type === 'email'
+  const msg =
+    email && !v ? 'Enter your email.' :
+    email && !/^\S+@\S+\.\S+$/.test(v) ? 'That doesn’t look like an email address.' :
+    !email && v.length < 6 ? 'Use at least 6 characters.' : ''
+  input.setAttribute('aria-invalid', String(!!msg))
+  $(`#${input.id}-err`).textContent = msg
+  return !msg
+}
+const busyBtn = (b: HTMLButtonElement, on: boolean) => { b.disabled = on; b.classList.toggle('loading', on); b.setAttribute('aria-busy', String(on)) }
 
+acct.addEventListener('focusout', e => {
+  const t = e.target as HTMLInputElement
+  if (t.matches('input') && t.value) check(t)
+})
+acct.addEventListener('input', e => {
+  const t = e.target as HTMLInputElement
+  if (t.getAttribute('aria-invalid') === 'true') check(t) // clears the message as soon as it's fixed
+})
 acct.addEventListener('click', async e => {
-  const t = e.target as HTMLButtonElement
-  if (!t.id || t.tagName !== 'BUTTON') return
-  if (t.id === 'sign-out') {
-    t.disabled = true
-    try { await sync?.signOut() } catch {
-      // Nothing is cleared until the account has the latest copy.
-      t.disabled = false
-      return say('Couldn’t reach your account, so nothing was signed out. Check your connection and try again.')
-    }
-    data = { ...seed(), blocks: [], tasks: [], settings: data.settings, cats: data.cats }
-    save()
-    render()
-    shownAs = null
-    showAccount('off')
-    return say('Signed out. Your calendar is safe in your account.')
+  const t = (e.target as HTMLElement).closest<HTMLButtonElement>('button')
+  if (!t) return
+  if (t.dataset.acct) return setAcctMode(t.dataset.acct as typeof acctMode)
+  if (t.matches('.eye')) {
+    const input = t.previousElementSibling as HTMLInputElement, show = input.type === 'password'
+    input.type = show ? 'text' : 'password'
+    t.setAttribute('aria-pressed', String(show))
+    t.setAttribute('aria-label', show ? 'Hide password' : 'Show password')
+    return
   }
-  if (t.id === 'set-pass') {
-    const pass = val('acct-new-pass')
-    if (pass.length < 6) return say('Use at least 6 characters.')
-    const { error } = await (await auth).setPassword(pass)
+  if (t.id !== 'sign-out') return
+  busyBtn(t, true)
+  try { await sync?.signOut() } catch {
+    // Nothing is cleared until the account has the latest copy.
+    busyBtn(t, false)
+    return say('Couldn’t reach your account, so nothing was signed out. Check your connection and try again.')
+  }
+  data = { ...seed(), blocks: [], tasks: [], settings: data.settings, cats: data.cats }
+  save()
+  render()
+  shownAs = null
+  showAccount('off')
+  say('Signed out. Your calendar is safe in your account.')
+})
+acct.addEventListener('submit', async e => {
+  e.preventDefault()
+  const f = e.target as HTMLFormElement, btn = f.querySelector<HTMLButtonElement>('button.primary')!
+  if (f.id === 'pass-form') {
+    if (!check($<HTMLInputElement>('#acct-new-pass'))) return
+    busyBtn(btn, true)
+    const { error } = await (await auth).setPassword(val('acct-new-pass'))
+    busyBtn(btn, false)
     if (error?.name === 'AuthSessionMissingError') { shownAs = null; showAccount('off'); return say('Your sign-in on this device has expired. Sign in again.') }
     return say(error ? `Couldn’t set it: ${esc(error.message)}` : 'Password set. Use it to sign in on your other devices.')
   }
+  const ok = [check($<HTMLInputElement>('#acct-email')), check($<HTMLInputElement>('#acct-pass'))].every(Boolean)
+  if (!ok) return f.querySelector<HTMLInputElement>('[aria-invalid=true]')?.focus()
   const email = val('acct-email'), pass = val('acct-pass')
-  if (!/^\S+@\S+\.\S+$/.test(email)) return say('Enter your email first.')
-  if (t.id === 'send-link') {
-    const { error } = await (await auth).sendLink(email)
-    return say(error ? `Couldn’t send the link: ${esc(error.message)}` : `Check <b>${esc(email)}</b> and tap the link to sign in.`)
+  busyBtn(btn, true)
+  try {
+    const a = await auth
+    if (acctMode === 'link') {
+      const { error } = await a.sendLink(email)
+      return say(error ? `Couldn’t send the link: ${esc(error.message)}` : `Check <b>${esc(email)}</b> and tap the link to sign in.`)
+    }
+    const { data: r, error } = await (acctMode === 'up' ? a.signUp(email, pass) : a.signIn(email, pass))
+    if (error) return say(/invalid login/i.test(error.message) ? 'That email and password don’t match. New here? Choose Create account.' : esc(error.message))
+    if (!r.session) say(`Check <b>${esc(email)}</b> to confirm your account, then sign in.`)
+  } catch {
+    say(navigator.onLine ? 'Something went wrong. Try again in a moment.' : 'You’re offline. Connect, then try again.')
+  } finally {
+    if (btn.isConnected) busyBtn(btn, false)
   }
-  if (pass.length < 6) return say('Passwords are at least 6 characters.')
-  t.disabled = true
-  const a = await auth
-  const { data: r, error } = await (t.id === 'sign-up' ? a.signUp(email, pass) : a.signIn(email, pass))
-  t.disabled = false
-  if (error) return say(/invalid login/i.test(error.message) ? 'That email and password don’t match. New here? Press Create account.' : esc(error.message))
-  if (!r.session) say(`Check <b>${esc(email)}</b> to confirm your account, then sign in.`)
 })
+addEventListener('offline', () => { if (shownAs) showAccount('offline', shownAs) })
 showAccount('off')
 auth.then(a => {
   sync = a.startSync(() => data, d => {
@@ -1147,12 +1341,15 @@ setInterval(checkReminders, 20_000)
 document.addEventListener('visibilitychange', checkReminders)
 
 // ---------- boot ----------
-startPointerFx(() => !!drag?.active)
+for (const o of $<HTMLSelectElement>('#editor [name=mode]').options) { o.text = MODE_LABEL[o.value as Mode]; o.dataset.hint = MODE_HINT[o.value as Mode] }
+for (const sel of document.querySelectorAll('select')) enhance(sel)
+startPointerFx(() => !!drag?.active || !!lenis.isScrolling || !!poolLenis.isScrolling)
 applyTheme()
 render()
 focusNow()
 if (!data.updated) save()
 if (!data.settings.seenGuide) guide.showPopover()
+openFromHash()
 setInterval(() => { if (!drag && !document.querySelector('dialog[open]')) render() }, 30_000)
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js')

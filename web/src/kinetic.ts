@@ -66,8 +66,23 @@ export function morphReset(panel: HTMLElement) {
   for (const k of panel.children as HTMLCollectionOf<HTMLElement>) k.style.opacity = ''
 }
 
+/** An inert, fixed copy of a panel exactly where it sits now, typed values and all. */
+export function freeze(panel: HTMLElement) {
+  const r = panel.getBoundingClientRect()
+  const copy = panel.cloneNode(true) as HTMLElement
+  for (const x of [copy, ...copy.querySelectorAll('[id]')]) x.removeAttribute('id')
+  copy.removeAttribute('popover')
+  copy.inert = true
+  const from = panel.querySelectorAll<HTMLInputElement>('input, select, textarea'), to = copy.querySelectorAll<HTMLInputElement>('input, select, textarea')
+  from.forEach((x, i) => { to[i].value = x.value; to[i].checked = x.checked })
+  Object.assign(copy.style, { position: 'fixed', inset: 'auto', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, margin: '0', zIndex: '60' })
+  if (calm.matches) copy.hidden = true
+  document.body.append(copy)
+  return copy
+}
+
 // ---------- tilt, sheen and magnetic pull (mouse only) ----------
-const MAGNETS = '.today-btn, .send, .views, .nav .icon-btn, .dock-btn, #settings-open-sm'
+const MAGNETS = '.today-btn, .send, .views, .nav .icon-btn, .dock-btn, .page-back'
 let tilted: HTMLElement | null = null
 
 function tilt(el: HTMLElement | null, x: number, y: number, r = el?.getBoundingClientRect()) {
@@ -83,38 +98,53 @@ function tilt(el: HTMLElement | null, x: number, y: number, r = el?.getBoundingC
   el.style.setProperty('--my', `${y - r.top}px`)
 }
 
+// Magnetic pull. A smoothstep falloff over RANGE px from the control's edge: full pull on the
+// control, easing to nothing at the edge of the range, so there's no step where the pull kicks
+// in. Small controls move less (6% of their short side, at most 5px), so icons stay crisp.
+// ponytail: the return is a CSS transition with overshoot standing in for the `tactile` spring;
+// a Motion spring per control per frame costs more than it gives back.
+const RANGE = 36, PULL = 0.18
 function magnets(x: number, y: number) {
   // All reads, then all writes: one layout per frame however many controls there are.
   const els = [...document.querySelectorAll<HTMLElement>(MAGNETS)].filter(el => !el.matches(':disabled'))
   const boxes = els.map(el => el.getBoundingClientRect())
   els.forEach((el, i) => {
     const r = boxes[i]
-    if (!r.width) return
     // Distance from the pointer to the control's edge; inside it counts as zero.
-    const d = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom))
-    if (d > 24) { if (el.style.translate) el.style.translate = ''; return }
-    const k = (1 - d / 24) * 0.22, cap = el.matches('.views') ? 3 : 6
-    const mx = Math.max(-cap, Math.min(cap, (x - (r.left + r.width / 2)) * k))
-    const my = Math.max(-cap, Math.min(cap, (y - (r.top + r.height / 2)) * k))
-    el.style.translate = `${mx.toFixed(1)}px ${my.toFixed(1)}px`
+    const d = r.width ? Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom)) : RANGE
+    if (d >= RANGE) { if (el.style.translate) { el.style.translate = ''; el.classList.remove('pulled') } return }
+    const t = d / RANGE, w = 1 - t * t * (3 - 2 * t)
+    const cap = el.matches('.views') ? 2 : Math.min(5, Math.min(r.width, r.height) * 0.06)
+    const clamp = (v: number) => Math.max(-cap, Math.min(cap, v * PULL * w))
+    el.classList.add('pulled')
+    el.style.translate = `${clamp(x - (r.left + r.width / 2)).toFixed(1)}px ${clamp(y - (r.top + r.height / 2)).toFixed(1)}px`
   })
 }
 
+const fine = matchMedia('(hover: hover) and (pointer: fine)')
+/** Puts every tilted card and pulled control back. */
+export const settleFx = () => { tilt(null, 0, 0); magnets(-1e4, -1e4) }
+
+/** `busy` is true while something else owns the pointer (a drag, a scroll); the effects rest then. */
 export function startPointerFx(busy: () => boolean) {
   let frame = 0, last: PointerEvent | null = null
   document.addEventListener('pointermove', e => {
-    if (e.pointerType !== 'mouse' || calm.matches) return
+    if (e.pointerType !== 'mouse' || !fine.matches) return
     last = e
     frame ||= requestAnimationFrame(() => {
       frame = 0
+      // Held button, a text selection in progress, reduced motion or a drag/scroll: no pull, no
+      // tilt, so nothing slides out from under the cursor while it's doing real work.
+      if (calm.matches || busy() || last!.buttons || !document.getSelection()?.isCollapsed) return settleFx()
       const t = last!.target as HTMLElement, { clientX: x, clientY: y } = last!
-      const card = busy() ? null : t.closest<HTMLElement>('.block')?.querySelector<HTMLElement>('.b-body') ?? t.closest<HTMLElement>('.cell')
+      const card = t.closest<HTMLElement>('.block')?.querySelector<HTMLElement>('.b-body') ?? t.closest<HTMLElement>('.cell')
       const box = card?.getBoundingClientRect() // read before magnets() starts writing
       magnets(x, y)
       tilt(card, x, y, box)
     })
   })
-  document.addEventListener('pointerleave', () => { tilt(null, 0, 0); magnets(-1e4, -1e4) })
+  document.addEventListener('pointerleave', settleFx)
+  calm.addEventListener('change', settleFx)
 }
 
 // ---------- liquid tab pill ----------

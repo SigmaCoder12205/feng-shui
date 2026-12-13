@@ -215,8 +215,9 @@ const rapid = () => performance.now() - lastNav < 450
 let measuring = 0
 // Lenis re-reads the scroll height; doing that mid-render forces an extra layout, so wait a frame.
 const remeasure = () => { measuring ||= requestAnimationFrame(() => { measuring = 0; lenis.resize() }) }
-const lenis = new Lenis({ wrapper: $('#main'), content: $('#main'), autoRaf: true, lerp: 0.12, smoothWheel: !calm.matches })
-const poolLenis = new Lenis({ wrapper: $('#pool'), content: $('#pool'), autoRaf: true, lerp: 0.12, smoothWheel: !calm.matches })
+// Lenis honours prefers-reduced-motion by itself, live: smoothing off, scrollTo jumps.
+const lenis = new Lenis({ wrapper: $('#main'), content: $('#main'), autoRaf: true, lerp: 0.12 })
+const poolLenis = new Lenis({ wrapper: $('#pool'), content: $('#pool'), autoRaf: true, lerp: 0.12 })
 lenis.on('scroll', ({ velocity }: Lenis) => {
   if (document.querySelector('.pulled')) settleFx() // scrolling: magnets let go
   const g = document.querySelector<HTMLElement>('#main .gutter')
@@ -742,7 +743,7 @@ function openPage(p: Page) {
   renderHeader()
   navDir = 0; navQuick = false
   const el = pageEls[p]
-  if (!pageLenis.has(p)) pageLenis.set(p, new Lenis({ wrapper: el, content: el.firstElementChild as HTMLElement, autoRaf: true, lerp: 0.12, smoothWheel: !calm.matches }))
+  if (!pageLenis.has(p)) pageLenis.set(p, new Lenis({ wrapper: el, content: el.firstElementChild as HTMLElement, autoRaf: true, lerp: 0.12 }))
   pageLenis.get(p)!.scrollTo(0, { immediate: true, force: true })
   if (calm.matches) animate(el, { opacity: [0, 1] }, { duration: 0.12 })
   else if (!fast) animate(el, { opacity: [0, 1], x: [32, 0] }, fluid)

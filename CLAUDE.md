@@ -5,7 +5,7 @@
 > steps"), and bump the "Last updated" line. Remove anything that is no longer true. This file is the
 > single source of truth between sessions; it replaces `HANDOFF.md`.
 
-**Last updated:** 2026-12-10. Tombstone sync + UI Phase 1 + impeccable audit/polish fixes, committed and pushed.
+**Last updated:** 2026-12-13. Dec 2026 research review done (decisions D1–D8, fix list, milestones below). Lenis cleanup committed, not pushed.
 
 ## 1. What it is
 
@@ -112,7 +112,7 @@ UI-only state (not saved): `view`, `cursor`, `page` (`'settings' | 'account' | n
 - **day popover (month view):** `openDay`/`renderDayPop` for a day cell. Copy this day / Paste copies `Slot`s via `data.copied`, which syncs.
 - **events:** all delegated listeners:
   - Nav, view tabs and the keyboard.
-  - Drag: move, resize and create on the timeline (`slotHint`, `parting`).
+  - Drag: move and resize on the timeline (`slotHint`, `parting`). There is no drag-to-create: clicking empty time opens the editor with a 30-minute block.
   - Tapping a task arms it; tapping the timeline places it.
   - Ticking done (`ticked` + `burst`).
 - **first-run guide:** a popover shown until `settings.seenGuide`.
@@ -170,7 +170,7 @@ Any change here must also change `shared/shift-cases.json`, and every platform p
 - Rapid navigation (within 450 ms) skips the header roll and ripple. Use the `navQuick` flag set in `go()`, **not** `rapid()` inside render, where it's always true.
 - Never await the close animation before `dialog.close()`, or clicks get swallowed.
 - No backdrop blur on TBD blocks; it's too costly combined with the 3D tilt.
-- Respect `calm` (reduced motion). Animate transforms and opacity only.
+- Respect `calm` (reduced motion). Animate transforms and opacity only. Lenis handles reduced motion itself (live), so don't pass `smoothWheel` for it.
 - Menus inside a `<label>` put their list *after* the label: a click inside a label re-clicks its control. Lists carry `data-lenis-prevent` so they scroll themselves.
 - `[hidden]` is forced to `display:none !important`, because classes like `.icon-btn` set `display`.
 - Anything shown in a modal dialog's top layer must live inside the dialog (menus are inserted next to their select for this reason).
@@ -181,7 +181,7 @@ Any change here must also change `shared/shift-cases.json`, and every platform p
 cd web
 npm run dev        # vite --host, http://localhost:5173 (+ LAN for phone)
 npx tsc            # typecheck (must be clean)
-npm test           # TZ=Europe/London node --test shift/ics/merge tests
+npm test           # TZ=Europe/London node --test shift/ics/merge/gaps tests
 npm run build      # tsc && vite build -> web/dist
 ```
 - Pushing to `main` deploys the live site; confirm with the user before pushing.
@@ -197,6 +197,39 @@ npm run build      # tsc && vite build -> web/dist
 - **Settings and Account are pages** in `#center` with history entries, not dialogs: room to breathe, and phone Back works.
 - **Day summary lives under the timeline** in the same scroller; the task pool stays in its column/sheet (user's choice).
 - **Comment conventions:** code comments explain *why*. A `ponytail:` comment marks a deliberate shortcut, names its limit and says how to upgrade.
+
+## 5b. Decided, not built (research review, 2026-12-13)
+**Fix first (bugs):**
+- F5: escape or validate `cat`, `id` and colours in HTML attributes.
+- F6: validate synced data before merge and before replace.
+  - `id` and `cat` must match `^[A-Za-z0-9_-]{1,64}$`.
+  - `src` is a string of at most 512 characters.
+- F2: a pull runs `merge(remote, local)` instead of replacing. Push afterwards only if the id sets differ from remote.
+- F3: `bury()` writes `gone['src:<uid>']`, and the import dedupe checks it.
+- F1: "Start next now" moves Fixed blocks.
+- F4: clamp blocks at midnight.
+- F8: import size and decompression caps.
+
+**Decisions:**
+- D1: `~7:10` and `@~7:10` both mean rough time.
+- D2: `@6pm?` means undecided (a `?` elsewhere stays in the title).
+- D3: drag-move gets its own cases in `shift-cases.json`, written **before code**:
+  - the dropped block stays where it was put;
+  - Flexible neighbours yield;
+  - Fixed neighbours stay and may overlap;
+  - Ask neighbours ask once, at the drop.
+  - Move and resize both follow the spec.
+- D4: "Ask me each time…" is the third row of the mode menu.
+- D5: imported times stay converted at import, with a one-line note under Import to re-import after travel.
+- D6: per-occurrence `src:` tombstones. About 400 entries (~30 KB) per deleted daily series. Never prune them.
+- D7: merge drops `add` items whose `src` already exists in `keep` (needs a test). **Native merges must copy this rule.**
+- D8: `APPROX_SLACK = 5` (a constant, never a setting). Rough blocks absorb up to 5 minutes. Spec cases come first.
+
+**Milestones:**
+- M1: type scale (11/12/13/14/16/20/28) and spacing scale (2/4/8/12/16/24/32/48); 44px touch menus; undo toast.
+- M2: cascade summary with undo; "Still on this?" prompt; Decide chip (only on blocks of 45 minutes or more); two visible modes; quick add with `~` and `?`; live sample day; merge signal (only when something on screen changed, at most once a minute).
+- M3: keyboard shortcuts; rough slack.
+- Cut order if time runs short: shortcuts, then rough slack.
 
 ## 6. Tried and ruled out
 - Templates UI: too complex for the user. Replaced by Copy day / Paste and a single 10-minute reminder switch.
@@ -214,6 +247,7 @@ npm run build      # tsc && vite build -> web/dist
 - No `PRODUCT.md` yet; `/impeccable init` would give future design passes product context.
 
 ## 8. Next steps / open questions
+0. Start with fixes F5 and F6 (section 5b), then F2 and F3.
 1. Next platform: **Android recommended**. The user has a Samsung A17.
    - The user must install Android Studio (or the SDK + JDK 17+), enable USB debugging, and connect the phone (`adb devices`).
    - Windows needs a Windows PC with Visual Studio; it can't be built on this Arch machine.

@@ -3,9 +3,9 @@
 > **Keep this file current.** At the end of every prompt that changes code, structure, decisions or
 > plans, update the relevant sections below (especially "Current state", "Decisions" and "Next
 > steps"), and bump the "Last updated" line. Remove anything that is no longer true. This file is the
-> single source of truth between sessions; it replaces `HANDOFF.md`.
+> single source of truth between sessions.
 
-**Last updated:** 2026-12-13. Dec 2026 research review done (decisions D1–D8, fix list, milestones below). Lenis cleanup committed, not pushed.
+**Last updated:** 2026-12-13. Dec 2026 research review done (decisions D1–D8, fix list, milestones below). Lenis cleanup pushed and deployed (0c673b1); HANDOFF.md deleted (useful parts archived in memory).
 
 ## 1. What it is
 
@@ -34,7 +34,6 @@ supabase/schema.sql         `calendars` table (one row per user, jsonb `data`, R
                             Run by hand in the Supabase SQL editor.
 README.md                   Public overview (rules, platforms, dev commands).
 web/                        The PWA (see section 3).
-HANDOFF.md                  Old handoff note (untracked). Superseded by this file.
 note.txt                    User's private notes. Excluded via .git/info/exclude. Never commit it.
 ```
 
